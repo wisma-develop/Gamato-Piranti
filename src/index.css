@@ -403,3 +403,10 @@ html.gp-live .gp-glass { -webkit-backdrop-filter: blur(14px) saturate(1.4); back
 
 /* Lewati render bagian layar yang belum terlihat (Style/Layout/Paint) — ukuran perkiraan mencegah lompatan scrollbar. */
 .gp-cv { content-visibility: auto; contain-intrinsic-size: auto 720px; }
+
+/* ── PDF Reader: lapisan teks pdf.js (seleksi & sorot pencarian) ── */
+.textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; z-index: 1; }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer ::selection { background: rgba(79, 70, 229, 0.3); }
+.textLayer mark.gp-hit { color: transparent; background: rgba(250, 204, 21, 0.55); border-radius: 2px; }
+.textLayer mark.gp-hit.gp-cur { background: rgba(249, 115, 22, 0.7); }

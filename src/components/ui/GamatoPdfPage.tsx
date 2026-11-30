@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Loader2, FileWarning } from "lucide-react";
 import { cn } from "@/utils/cn";
-import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfRender";
+import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfKit/pdfjsLazy";
 import { tr } from "@/i18n";
 
 /**

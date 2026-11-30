@@ -15,7 +15,7 @@ export const ToolInfoPanel: React.FC<{
   desc: string;
   points: string[];
   info?: string | null;
-  infoTone?: "success" | "error";
+  infoTone?: "success" | "error" | "warning";
   badgeText?: string;
 }> = ({ icon, label, desc, points, info, infoTone = "success", badgeText = tr("Proses native di perangkatmu") }) => (
   <div className="gp-spot [--spot:rgba(129,140,248,.14)] gp-noise relative overflow-hidden bg-slate-900 ring-1 ring-slate-800 dark:ring-slate-700 rounded-2xl p-5 text-white space-y-4 lg:sticky lg:top-24">
