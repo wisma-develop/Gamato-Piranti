@@ -8,7 +8,7 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/version-2.16.0-6366f1?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.18.0-6366f1?style=for-the-badge)](CHANGELOG.md)
 [![98 tools](https://img.shields.io/badge/tools-98-8b5cf6?style=for-the-badge)](#-tool-catalog)
 [![Languages](https://img.shields.io/badge/languages-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-bilingual-id--en)
 [![Privacy](https://img.shields.io/badge/uploads-0%20bytes-10b981?style=for-the-badge)](#-privacy-by-design)
@@ -103,10 +103,10 @@
 <details>
 <summary><b>📄 Documents — PDF Lab</b></summary>
 
-- **Page tools:** merge, split, extract, delete, rotate, reorder, page numbers
-- **Conversion:** Word/Excel/PowerPoint → PDF · PDF → Word/Excel/images · images/text/HTML → PDF
-- **Security & annotation:** edit, sign, watermark, lock (flatten), unlock permissions, **permanent redaction**
-- **Read & scan:** OCR (Tesseract), camera scan → PDF, document reader
+- **Page tools (visual):** merge (drag order, per-file ranges, bookmarks), split (per page / every N / custom ranges → ZIP), extract, delete, rotate (relative, per page), reorder (drag, duplicate, insert blank), page numbers (Roman, skip cover, book-style) — all with thumbnails
+- **Conversion:** Word/Excel/PowerPoint → **vector PDF** (searchable text, Unicode) · PDF → Word (paragraphs/headings/lists) / Excel (real columns & numbers) / images (PNG/JPG/WebP, up to 600 DPI) · images (EXIF respected)/text/HTML (multi-page) → PDF
+- **Security & annotation:** **real AES-256/128 passwords + permissions**, genuine unlock (RC4/AES), content lock (flatten), edit, sign, watermark, **permanent redaction** — password-protected PDFs open in every tool
+- **Read & scan:** PDF reader (zoom, search + highlight, text selection, thumbnails, outline), **self-hosted OCR (ID+EN) → searchable PDF**, camera scan → PDF, document reader
 - **Compress Documents:** PDF, DOCX/XLSX/PPTX/ODT/EPUB/ZIP, images, text — batch + ZIP, output is never larger than the original
 
 </details>

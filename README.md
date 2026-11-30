@@ -8,7 +8,7 @@
 
 <br />
 
-[![Versi](https://img.shields.io/badge/versi-2.16.0-6366f1?style=for-the-badge)](CHANGELOG.md)
+[![Versi](https://img.shields.io/badge/versi-2.18.0-6366f1?style=for-the-badge)](CHANGELOG.md)
 [![98 alat](https://img.shields.io/badge/alat-98-8b5cf6?style=for-the-badge)](#-katalog-alat)
 [![Bahasa](https://img.shields.io/badge/bahasa-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-dua-bahasa-id--en)
 [![Privasi](https://img.shields.io/badge/upload-0%20byte-10b981?style=for-the-badge)](#-privasi-by-design)
@@ -103,10 +103,10 @@
 <details>
 <summary><b>📄 Dokumen — PDF Lab</b></summary>
 
-- **Atur halaman:** gabung, pecah, ekstrak, hapus, putar, atur ulang, nomor halaman
-- **Konversi:** Word/Excel/PowerPoint → PDF · PDF → Word/Excel/gambar · gambar/teks/HTML → PDF
-- **Keamanan & anotasi:** edit, tanda tangan, watermark, kunci (flatten), buka proteksi izin, **sensor permanen**
-- **Baca & scan:** OCR (Tesseract), scan kamera → PDF, pembaca dokumen
+- **Atur halaman (visual):** gabung (urut seret, rentang per file, bookmark), pecah (per halaman/N/rentang → ZIP), ekstrak, hapus, putar (relatif per halaman), atur ulang (seret, gandakan, sisipkan kosong), nomor halaman (Romawi, lewati sampul, gaya buku) — semua dengan thumbnail
+- **Konversi:** Word/Excel/PowerPoint → **PDF vektor** (teks tetap bisa dicari, Unicode) · PDF → Word (paragraf/judul/daftar) / Excel (kolom & angka sungguhan) / gambar (PNG/JPG/WebP, hingga 600 DPI) · gambar (EXIF dihormati)/teks/HTML (multi-halaman) → PDF
+- **Keamanan & anotasi:** **password AES-256/128 sungguhan + izin**, buka proteksi (RC4/AES) nyata, kunci konten (flatten), edit, tanda tangan, watermark, **sensor permanen** — PDF ber-password bisa dibuka di semua alat
+- **Baca & scan:** pembaca PDF (zoom, cari + sorot, seleksi teks, thumbnail, daftar isi), **OCR self-hosted (ID+EN) → PDF yang bisa dicari**, scan kamera → PDF, pembaca dokumen
 - **Kompres Dokumen:** PDF, DOCX/XLSX/PPTX/ODT/EPUB/ZIP, gambar, teks — batch + ZIP, hasil tak pernah lebih besar dari aslinya
 
 </details>
