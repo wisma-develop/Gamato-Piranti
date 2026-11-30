@@ -12,7 +12,7 @@ import { exportDocxFromBlocks } from "@/features/docs/richtext/exportDocx";
 import { exportPdfFromBlocks } from "@/features/docs/richtext/exportPdf";
 import { parseEditor, type BlockModel, type RunModel } from "@/features/docs/richtext/parseEditor";
 import { renderHtmlToPngBlob } from "@/lib/htmlRender";
-import { loadPdfDocument, extractPageTextItems, groupIntoLines, joinLineText, renderPageToCanvas } from "@/lib/pdfRender";
+import { loadPdfDocument, extractPageTextItems, groupIntoLines, joinLineText, renderPageToCanvas } from "@/lib/pdfKit/pdfjsLazy";
 import { canvasToBlob } from "@/lib/canvas";
 import { stampGamatoBranding } from "@/lib/pdfBranding";
 import { tr } from "@/i18n";

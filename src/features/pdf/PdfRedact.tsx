@@ -1,14 +1,16 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
-import { EyeOff, Upload, Loader2, Undo2, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
+import { EyeOff, Loader2, Undo2, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
-import { Dropzone } from "@/components/ui/Dropzone";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
+import { pdfBlob } from "@/lib/pdfKit/output";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { Btn } from "@/components/ui/primitives";
-import { fileToArrayBuffer, downloadBlob } from "@/lib/file";
+import { downloadBlob } from "@/lib/file";
 import { canvasToBlob } from "@/lib/canvas";
 import { sanitizeFileName } from "@/utils/sanitize";
-import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfRender";
+import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfKit/pdfjsLazy";
 import { useHistoryState } from "@/hooks/useHistoryState";
 import { UndoRedoBar } from "@/components/ui/UndoRedoBar";
 import { tr } from "@/i18n";
@@ -19,6 +21,7 @@ const EDIT_SCALE = 1.5;
 const EXPORT_SCALE = 2;
 
 export function PdfRedact() {
+  const src = usePdfSource();
   const [file, setFile] = useState<File | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
@@ -62,26 +65,31 @@ export function PdfRedact() {
     redraw(pageNum);
   };
 
-  const handleFiles = async (files: File[]) => {
-    const f = files.find((x) => x.type === "application/pdf");
-    if (!f) return;
-    setError(null);
-    setIsLoading(true);
-    try {
-      const bytes = await fileToArrayBuffer(f);
-      const pdf = await loadPdfDocument(bytes);
-      pdfRef.current = pdf;
-      setFile(f);
-      setPageCount(pdf.numPages);
-      setCurrentPage(1);
-      boxesHistory.reset({});
-      await renderCurrentPage(pdf, 1);
-    } catch (err: any) {
-      setError(err?.message || tr("Gagal membuka file PDF."));
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  // PDF baru siap (sudah didekripsi/diperbaiki oleh kotak sumber) → muat ke penyunting.
+  useEffect(() => {
+    if (src.status !== "ready" || !src.bytes || !src.file) return;
+    let off = false;
+    (async () => {
+      setError(null);
+      setIsLoading(true);
+      try {
+        const pdf = await loadPdfDocument(src.bytes!.slice().buffer as ArrayBuffer);
+        if (off) return;
+        pdfRef.current = pdf;
+        setFile(src.file);
+        setPageCount(pdf.numPages);
+        setCurrentPage(1);
+        boxesHistory.reset({});
+        await renderCurrentPage(pdf, 1);
+      } catch (err: any) {
+        if (!off) setError(err?.message || tr("Gagal membuka file PDF."));
+      } finally {
+        if (!off) setIsLoading(false);
+      }
+    })();
+    return () => { off = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src.status, src.bytes]);
 
   const goToPage = async (n: number) => {
     if (!pdfRef.current || n < 1 || n > pageCount) return;
@@ -140,13 +148,12 @@ export function PdfRedact() {
   const totalBoxCount = Object.values(boxesByPage).reduce((s, arr) => s + arr.length, 0);
 
   const runExport = async () => {
-    if (!file || !pdfRef.current) return;
+    if (!file || !pdfRef.current || !src.bytes) return;
     setIsExporting(true);
     setError(null);
     setExportProgress(0);
     try {
-      const bytes = await fileToArrayBuffer(file);
-      const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const srcDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
       const outDoc = await PDFDocument.create();
       const scaleFactor = EXPORT_SCALE / EDIT_SCALE;
 
@@ -174,7 +181,7 @@ export function PdfRedact() {
       }
 
       const outBytes = await outDoc.save();
-      downloadBlob(new Blob([outBytes], { type: "application/pdf" }), `${sanitizeFileName(file.name.replace(/\.pdf$/i, "")) || "dokumen"}-sensor.pdf`);
+      downloadBlob(pdfBlob(outBytes), `${sanitizeFileName(file.name.replace(/\.pdf$/i, "")) || "dokumen"}-sensor.pdf`);
     } catch (err: any) {
       setError(err?.message || tr("Gagal membuat PDF hasil sensor."));
     } finally {
@@ -187,14 +194,10 @@ export function PdfRedact() {
       <GamatoDesktopRecommended toolName="Redaksi PDF" className="lg:col-span-full" />
       <div className="space-y-4">
         {!file ? (
-          <Dropzone
-            onFiles={handleFiles}
-            accept="application/pdf"
-            multiple={false}
-            label={isLoading ? tr("Memuat PDF…") : tr("Drop file PDF di sini")}
-            sublabel={tr("Gambar kotak hitam di atas informasi yang ingin disensor")}
-            icon={<Upload className="w-8 h-8" />}
-          />
+          <div>
+          <PdfSourceBox src={src} sublabel={tr("Gambar kotak hitam di atas informasi yang ingin disensor")} onReset={() => setError(null)} />
+          {isLoading && <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">{tr("Memuat PDF…")}</p>}
+          </div>
         ) : (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-100 dark:border-slate-800">
@@ -251,6 +254,7 @@ export function PdfRedact() {
               type="button"
               onClick={() => {
                 setFile(null);
+                src.clear();
                 boxesHistory.reset({});
                 pdfRef.current = null;
               }}

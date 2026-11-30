@@ -1,43 +1,41 @@
 import React, { useState } from "react";
-import { FileX, FileText, Trash2, Loader2, Zap } from "lucide-react";
+import { FileX, Loader2, Zap } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
+import { downloadBlob } from "@/lib/file";
 import { stampGamatoBranding } from "@/lib/pdfBranding";
-import { parsePageSpec } from "@/lib/pdf";
-import { Input, Btn } from "@/components/ui/primitives";
-import { Dropzone } from "@/components/ui/Dropzone";
+import { pdfBlob } from "@/lib/pdfKit/output";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { useThumbDoc } from "@/hooks/useThumbDoc";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
+import { PageSelector, usePageSelection } from "@/components/pdf/PageSelector";
+import { Btn } from "@/components/ui/primitives";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { tr } from "@/i18n";
 
 export const PdfDeletePages: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
-  const [pageSpec, setPageSpec] = useState("1-3");
+  const src = usePdfSource();
+  const doc = useThumbDoc(src.bytes);
+  const selection = usePageSelection(src.pageCount);
   const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+  const [res, setRes] = useState<{ text: string; tone: "success" | "error" } | null>(null);
 
-  const addFiles = (incoming: File[]) => {
-    const pdf = incoming.find((f) => f.type === "application/pdf");
-    if (pdf) setFile(pdf);
-    setInfo(null);
-  };
+  const removing = selection.sel.size;
+  const allGone = src.pageCount > 0 && removing >= src.pageCount;
 
   const handleRun = async () => {
-    if (!file) return;
-    setInfo(null);
+    if (!src.bytes || !removing || allGone) return;
+    setRes(null);
     setIsWorking(true);
     try {
-      const src = await PDFDocument.load(await fileToArrayBuffer(file));
-      const total = src.getPageCount();
-      const toRemove = new Set(parsePageSpec(pageSpec, total));
-      const keep = Array.from({ length: total }, (_, i) => i).filter((i) => !toRemove.has(i));
-      const doc = await PDFDocument.create();
-      (await doc.copyPages(src, keep)).forEach((p) => doc.addPage(p));
-      await stampGamatoBranding(doc);
-      downloadBlob(new Blob([await doc.save()], { type: "application/pdf" }), "gamato-clean.pdf");
-      setInfo(tr("{0} halaman dihapus. Sisa {1} halaman.", toRemove.size, keep.length));
+      const srcDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
+      const keep = Array.from({ length: srcDoc.getPageCount() }, (_, i) => i).filter((i) => !selection.sel.has(i));
+      const out = await PDFDocument.create();
+      (await out.copyPages(srcDoc, keep)).forEach((p) => out.addPage(p));
+      await stampGamatoBranding(out);
+      downloadBlob(pdfBlob(await out.save()), "gamato-clean.pdf");
+      setRes({ text: tr("{0} halaman dihapus. Sisa {1} halaman.", removing, keep.length), tone: "success" });
     } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal memproses PDF.")));
+      setRes({ text: err?.message || tr("Gagal memproses PDF."), tone: "error" });
     } finally {
       setIsWorking(false);
     }
@@ -46,59 +44,22 @@ export const PdfDeletePages: React.FC = () => {
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
       <div className="space-y-5">
-        <Dropzone
-          onFiles={addFiles}
-          accept="application/pdf"
-          multiple={false}
-          label={tr("Drop file PDF di sini")}
-          sublabel={tr("atau klik untuk browse")}
-          icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-          isDragging={isDragging}
-          setIsDragging={setIsDragging}
-        />
-
-        {file && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center gap-3 px-5 py-3">
-              <FileText className="w-5 h-5 text-slate-400 dark:text-slate-500" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{file.name}</p>
-                <p className="text-xs text-slate-400 dark:text-slate-500">{tr("{0} MB", (file.size / 1024 / 1024).toFixed(2))}</p>
-              </div>
-              <button type="button" onClick={() => setFile(null)} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+        <PdfSourceBox src={src} onReset={() => { selection.reset(); setRes(null); }} />
+        {src.status === "ready" && (
+          <PageSelector doc={doc} pageCount={src.pageCount} selection={selection} tone="remove" specLabel={tr("Halaman yang dihapus")} hint={tr("Klik halaman yang ingin DIBUANG (Shift+klik = rentang). Bisa juga ketik: 1-3, 5, ganjil, akhir.")} />
         )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-          <Input label={tr("Rentang Halaman")} value={pageSpec} onChange={(e) => setPageSpec(e.target.value)} placeholder={tr("contoh: 1-3,5,8-9")} />
-          <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Gunakan koma untuk memisah, tanda minus untuk rentang. Halaman mulai dari 1.")}</p>
-        </div>
-
-        <Btn onClick={handleRun} disabled={isWorking || !file} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Memproses…")}
-            </>
-          ) : (
-            <>
-              <Zap className="w-4 h-4" />
-              {tr("Hapus Halaman")}
-            </>
-          )}
+        {allGone && <p className="text-sm text-red-500">{tr("Tidak bisa menghapus semua halaman — sisakan minimal satu.")}</p>}
+        <Btn onClick={handleRun} disabled={isWorking || src.status !== "ready" || !removing || allGone || !!selection.invalid} className="w-full py-4 text-base" data-testid="delete-run">
+          {isWorking ? <><Loader2 className="w-4 h-4 animate-spin" />{tr("Memproses…")}</> : <><Zap className="w-4 h-4" />{tr("Hapus {0} Halaman", removing || "")}</>}
         </Btn>
       </div>
-
       <ToolInfoPanel
         icon={<FileX className="w-5 h-5" />}
         label={tr("Hapus Halaman")}
         desc={tr("Buang halaman")}
-        points={[tr("Hapus halaman yang tidak dibutuhkan."), tr("Sisa halaman tetap utuh.")]}
-        info={info}
-        infoTone={info?.includes("dihapus") ? "success" : "error"}
+        points={[tr("Hapus halaman yang tidak dibutuhkan."), tr("Sisa halaman tetap utuh."), tr("Lihat thumbnail dulu sebelum menghapus.")]}
+        info={res?.text ?? null}
+        infoTone={res?.tone ?? "success"}
       />
     </div>
   );

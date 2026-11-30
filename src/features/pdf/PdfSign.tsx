@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { PenLine, FileText, Loader2, Zap, Eraser } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
+import { PenLine, Loader2, Zap, Eraser } from "lucide-react";
+import { PDFDocument, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from "pdf-lib";
+import { pageGeo, visibleMatrix } from "@/lib/pdfKit/pageGeometry";
+import { pdfBlob } from "@/lib/pdfKit/output";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
 import { cn } from "@/utils/cn";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
+import { downloadBlob } from "@/lib/file";
 import { Input, Btn, Label } from "@/components/ui/primitives";
 import { GamatoPdfPage } from "@/components/ui/GamatoPdfPage";
 import { GamatoSlider } from "@/components/ui/GamatoSlider";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
-import { Dropzone } from "@/components/ui/Dropzone";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { msgStarts, tr } from "@/i18n";
@@ -15,7 +18,8 @@ import { msgStarts, tr } from "@/i18n";
 const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
 
 export const PdfSign: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
+  const src = usePdfSource();
+  const file = src.status === "ready" ? src.file : null;
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [pageSizes, setPageSizes] = useState<{ w: number; h: number }[]>([]);
@@ -32,22 +36,18 @@ export const PdfSign: React.FC = () => {
 
   const [isWorking, setIsWorking] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
 
-  const addFiles = async (incoming: File[]) => {
-    const f = incoming.find((x) => x.type === "application/pdf");
-    if (!f) return;
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    const url = URL.createObjectURL(f);
-    const bytes = await fileToArrayBuffer(f);
-    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-    setFile(f);
-    setObjectUrl(url);
-    setPageCount(pdfDoc.getPageCount());
-    setPageSizes(pdfDoc.getPages().map((p) => ({ w: p.getSize().width, h: p.getSize().height })));
+  // Sinkronkan pratinjau & ukuran halaman ketika PDF (yang sudah didekripsi/diperbaiki) siap.
+  useEffect(() => {
+    if (src.status !== "ready" || !src.bytes || !src.info) { setObjectUrl((u) => { if (u) URL.revokeObjectURL(u); return null; }); return; }
+    const url = URL.createObjectURL(new Blob([src.bytes as unknown as BlobPart], { type: "application/pdf" }));
+    setObjectUrl((u) => { if (u) URL.revokeObjectURL(u); return url; });
+    setPageCount(src.pageCount);
+    // ukuran TERLIHAT (tukar sisi pada halaman yang diputar 90/270) agar rasio pratinjau benar
+    setPageSizes(src.info.pageSizes.map((p, i) => (src.info!.rotations[i] % 180 === 90 ? { w: p.h, h: p.w } : p)));
     setTargetPage(1);
     setInfo(null);
-  };
+  }, [src.status, src.bytes, src.info, src.pageCount]);
 
   useEffect(() => {
     const canvas = sigCanvasRef.current;
@@ -139,20 +139,24 @@ export const PdfSign: React.FC = () => {
     setInfo(null);
     setIsWorking(true);
     try {
-      const pdfDoc = await PDFDocument.load(await fileToArrayBuffer(file), { ignoreEncryption: true });
+      if (!src.bytes) return;
+      const pdfDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
       const sigBytes = await buildSignaturePng();
       const sigImg = await pdfDoc.embedPng(sigBytes);
       const pages = pdfDoc.getPages();
       const idx = clamp(targetPage - 1, 0, pages.length - 1);
       const page = pages[idx];
-      const { width, height } = page.getSize();
+      const geo = pageGeo(page); // koordinat tampilan (memperhitungkan /Rotate & CropBox)
+      const width = geo.vw, height = geo.vh;
       const stampW = pos.w * width;
       const stampH = stampW * (sigImg.height / sigImg.width);
       const x = pos.x * width;
       const y = (1 - pos.y) * height - stampH;
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...visibleMatrix(geo)));
       page.drawImage(sigImg, { x, y, width: stampW, height: stampH });
+      page.pushOperators(popGraphicsState());
 
-      downloadBlob(new Blob([await pdfDoc.save()], { type: "application/pdf" }), "gamato-signed.pdf");
+      downloadBlob(pdfBlob(await pdfDoc.save()), "gamato-signed.pdf");
       setInfo(tr("Tanda tangan berhasil dibubuhkan di halaman {0}.", targetPage));
     } catch (err: any) {
       setInfo("" + (err?.message || tr("Gagal membubuhkan tanda tangan.")));
@@ -169,16 +173,7 @@ export const PdfSign: React.FC = () => {
       <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
       <div className="space-y-5">
         {!file ? (
-          <Dropzone
-            onFiles={addFiles}
-            accept="application/pdf"
-            multiple={false}
-            label={tr("Drop file PDF di sini")}
-            sublabel={tr("atau klik untuk browse")}
-            icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-            isDragging={isDragging}
-            setIsDragging={setIsDragging}
-          />
+          <PdfSourceBox src={src} onReset={() => setInfo(null)} />
         ) : (
           <>
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
@@ -187,9 +182,7 @@ export const PdfSign: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (objectUrl) URL.revokeObjectURL(objectUrl);
-                    setFile(null);
-                    setObjectUrl(null);
+                    src.clear();
                     setInfo(null);
                   }}
                   className="text-sm text-red-500 font-semibold hover:text-red-700 shrink-0"

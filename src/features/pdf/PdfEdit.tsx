@@ -1,15 +1,19 @@
-import React, { useRef, useState } from "react";
-import { PenSquare, FileText, Type, Square, Trash2, Loader2, Zap } from "lucide-react";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import React, { useEffect, useRef, useState } from "react";
+import { PenSquare, Type, Square, Trash2, Loader2, Zap } from "lucide-react";
+import { PDFDocument, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from "pdf-lib";
+import { pageGeo, visibleMatrix } from "@/lib/pdfKit/pageGeometry";
+import { PdfFonts } from "@/lib/pdfKit/pdfFonts";
+import { pdfBlob } from "@/lib/pdfKit/output";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
 import { cn } from "@/utils/cn";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
+import { downloadBlob } from "@/lib/file";
 import { stampGamatoBranding } from "@/lib/pdfBranding";
 import { Input, Textarea, Btn, Label } from "@/components/ui/primitives";
 import { GamatoPdfPage } from "@/components/ui/GamatoPdfPage";
 import { GamatoSlider } from "@/components/ui/GamatoSlider";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
-import { Dropzone } from "@/components/ui/Dropzone";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { useHistoryState, useDebouncedCommit } from "@/hooks/useHistoryState";
@@ -34,7 +38,8 @@ interface EditElement {
 }
 
 export const PdfEdit: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
+  const src = usePdfSource();
+  const file = src.status === "ready" ? src.file : null;
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [pageSizes, setPageSizes] = useState<{ w: number; h: number }[]>([]);
@@ -49,7 +54,6 @@ export const PdfEdit: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isWorking, setIsWorking] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
   const placeholderRef = useRef<HTMLDivElement>(null);
 
   const selected = elements.find((e) => e.id === selectedId) || null;
@@ -59,21 +63,19 @@ export const PdfEdit: React.FC = () => {
     if (opts?.continuous) scheduleElementsCommit();
   };
 
-  const addFiles = async (incoming: File[]) => {
-    const f = incoming.find((x) => x.type === "application/pdf");
-    if (!f) return;
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    const url = URL.createObjectURL(f);
-    const pdfDoc = await PDFDocument.load(await fileToArrayBuffer(f), { ignoreEncryption: true });
-    setFile(f);
-    setObjectUrl(url);
-    setPageCount(pdfDoc.getPageCount());
-    setPageSizes(pdfDoc.getPages().map((p) => ({ w: p.getSize().width, h: p.getSize().height })));
+  // PDF baru siap (sudah didekripsi/diperbaiki) → siapkan pratinjau & mulai riwayat baru.
+  useEffect(() => {
+    if (src.status !== "ready" || !src.bytes || !src.info) { setObjectUrl((u) => { if (u) URL.revokeObjectURL(u); return null; }); return; }
+    const url = URL.createObjectURL(new Blob([src.bytes as unknown as BlobPart], { type: "application/pdf" }));
+    setObjectUrl((u) => { if (u) URL.revokeObjectURL(u); return url; });
+    setPageCount(src.pageCount);
+    setPageSizes(src.info.pageSizes.map((p, i) => (src.info!.rotations[i] % 180 === 90 ? { w: p.h, h: p.w } : p)));
     setActivePage(1);
     elementsHistory.reset([]); // file baru = mulai riwayat baru
     setSelectedId(null);
     setInfo(null);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src.status, src.bytes]);
 
   const addElement = (type: "text" | "box") => {
     const el: EditElement = {
@@ -127,33 +129,37 @@ export const PdfEdit: React.FC = () => {
   const pageAspect = pageSizes[activePage - 1] ? `${pageSizes[activePage - 1].w} / ${pageSizes[activePage - 1].h}` : "1 / 1.414";
 
   const handleApply = async () => {
-    if (!file || !elements.length) return;
+    if (!src.bytes || !elements.length) return;
     setInfo(null);
     setIsWorking(true);
     try {
-      const pdfDoc = await PDFDocument.load(await fileToArrayBuffer(file), { ignoreEncryption: true });
-      const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      const pdfDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
+      const fonts = new PdfFonts(pdfDoc);
       const pages = pdfDoc.getPages();
 
-      elements.forEach((el) => {
+      for (const el of elements) {
         const page = pages[clamp(el.page - 1, 0, pages.length - 1)];
-        const { width, height } = page.getSize();
+        const geo = pageGeo(page); // koordinat tampilan: memperhitungkan /Rotate & CropBox
+        const width = geo.vw, height = geo.vh;
         const h = el.color.replace("#", "");
         const color = rgb(parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255);
         const x = el.x * width;
         const yTop = (1 - el.y) * height;
 
+        page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...visibleMatrix(geo)));
         if (el.type === "box") {
           const w = el.w * width;
           const boxH = el.h * height;
           page.drawRectangle({ x, y: yTop - boxH, width: w, height: boxH, color, opacity: el.opacity / 100 });
         } else {
-          page.drawText(el.text, { x, y: yTop - el.fontSize, size: el.fontSize, font, color, opacity: el.opacity / 100, maxWidth: el.w * width });
+          const picked = await fonts.pick(el.text, "sans");
+          page.drawText(picked.text, { x, y: yTop - el.fontSize, size: el.fontSize, font: picked.font, color, opacity: el.opacity / 100, maxWidth: el.w * width });
         }
-      });
+        page.pushOperators(popGraphicsState());
+      }
 
       await stampGamatoBranding(pdfDoc);
-      downloadBlob(new Blob([await pdfDoc.save()], { type: "application/pdf" }), "gamato-edited.pdf");
+      downloadBlob(pdfBlob(await pdfDoc.save()), "gamato-edited.pdf");
       setInfo(tr("{0} elemen berhasil ditambahkan ke PDF.", elements.length));
     } catch (err: any) {
       setInfo("" + (err?.message || tr("Gagal menerapkan perubahan.")));
@@ -168,21 +174,13 @@ export const PdfEdit: React.FC = () => {
       <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
       <div className="space-y-5">
         {!file ? (
-          <Dropzone
-            onFiles={addFiles}
-            accept="application/pdf"
-            multiple={false}
-            label={tr("Drop file PDF di sini")}
-            sublabel={tr("atau klik untuk browse")}
-            icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-            isDragging={isDragging}
-            setIsDragging={setIsDragging}
-          />
+          <PdfSourceBox src={src} onReset={() => setInfo(null)} />
         ) : (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-100 dark:border-slate-800">
               <p className="text-sm font-bold text-slate-700 dark:text-slate-200 truncate">{file.name}</p>
               <div className="flex items-center gap-2">
+                <button type="button" onClick={() => { src.clear(); elementsHistory.reset([]); setSelectedId(null); setInfo(null); }} className="text-xs text-red-500 font-semibold hover:text-red-700 shrink-0">{tr("Ganti File")}</button>
                 <Input value={activePage} onChange={(e) => setActivePage(clamp(parseInt(e.target.value.replace(/\D/g, "")) || 1, 1, pageCount))} className="w-16 py-1.5 text-center" />
                 <span className="text-xs text-slate-400 dark:text-slate-500">/ {pageCount}</span>
               </div>

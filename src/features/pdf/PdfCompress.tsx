@@ -1,53 +1,43 @@
 import React, { useState } from "react";
-import { FileDown, FileText, Trash2, Loader2, Zap } from "lucide-react";
-import { cn } from "@/utils/cn";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
+import { FileDown, Loader2, Zap } from "lucide-react";
+import { downloadBlob } from "@/lib/file";
 import { compressPdf, type CompressLevel } from "@/lib/pdfCompress";
+import { baseName, formatBytes } from "@/lib/pdfKit/source";
+import { pdfBlob } from "@/lib/pdfKit/output";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
 import { Btn } from "@/components/ui/primitives";
-import { Dropzone } from "@/components/ui/Dropzone";
+import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { msgStarts, tr } from "@/i18n";
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-}
+import { cn } from "@/utils/cn";
+import { tr } from "@/i18n";
 
 export const PdfCompress: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
-  const [compressLevel, setCompressLevel] = useState<CompressLevel>("medium");
+  const src = usePdfSource();
+  const [level, setLevel] = useState<CompressLevel>("medium");
+  const [strip, setStrip] = useState(false);
+  const [fastWeb, setFastWeb] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
+  const [res, setRes] = useState<{ text: string; tone: "success" | "error" | "warning" } | null>(null);
   const [result, setResult] = useState<{ original: number; compressed: number; images: number } | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-
-  const addFiles = (incoming: File[]) => {
-    const pdf = incoming.find((f) => f.type === "application/pdf");
-    if (pdf) setFile(pdf);
-    setInfo(null);
-    setResult(null);
-  };
 
   const handleRun = async () => {
-    if (!file) return;
-    setInfo(null);
-    setResult(null);
+    if (!src.bytes || !src.file) return;
+    setRes(null); setResult(null);
     setIsWorking(true);
     try {
-      const { bytes, originalSize, compressedSize, imagesProcessed } = await compressPdf(await fileToArrayBuffer(file), compressLevel);
-      downloadBlob(new Blob([bytes], { type: "application/pdf" }), tr("gamato-compressed-{0}.pdf", compressLevel));
-      setResult({ original: originalSize, compressed: compressedSize, images: imagesProcessed });
-      const savedPct = Math.max(0, Math.round((1 - compressedSize / originalSize) * 100));
-      setInfo(
-        imagesProcessed > 0
-          ? tr("Berhasil dikompresi {0}% ({1} gambar dioptimasi).", savedPct, imagesProcessed)
-          : savedPct > 0
-          ? tr("Berhasil dikompresi {0}% (optimasi struktur, tidak ada gambar JPEG untuk dipadatkan).", savedPct)
-          : tr("PDF sudah cukup padat — tidak banyak yang bisa dihemat lagi.")
-      );
+      const r = await compressPdf(src.bytes, level, undefined, { stripMetadata: strip, linearize: fastWeb });
+      setResult({ original: r.originalSize, compressed: r.compressedSize, images: r.imagesProcessed });
+      if (r.keptOriginal) {
+        downloadBlob(pdfBlob(r.bytes), `${baseName(src.file.name)}-compressed-${level}.pdf`);
+        setRes({ text: tr("File ini sudah sangat optimal — tidak ada yang bisa dihemat. Berkas asli diunduh apa adanya."), tone: "warning" });
+      } else {
+        downloadBlob(pdfBlob(r.bytes), `gamato-compressed-${level}.pdf`);
+        const pct = Math.round((1 - r.compressedSize / r.originalSize) * 100);
+        setRes({ text: tr("PDF dikompres: hemat {0}% ({1} gambar dioptimalkan).", pct, r.imagesProcessed), tone: "success" });
+      }
     } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal memproses PDF.")));
+      setRes({ text: err?.message || tr("Gagal memproses PDF."), tone: "error" });
     } finally {
       setIsWorking(false);
     }
@@ -56,94 +46,53 @@ export const PdfCompress: React.FC = () => {
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
       <div className="space-y-5">
-        <Dropzone
-          onFiles={addFiles}
-          accept="application/pdf"
-          multiple={false}
-          label={tr("Drop file PDF di sini")}
-          sublabel={tr("atau klik untuk browse")}
-          icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-          isDragging={isDragging}
-          setIsDragging={setIsDragging}
-        />
+        <PdfSourceBox src={src} onReset={() => { setRes(null); setResult(null); }} />
 
-        {file && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center gap-3 px-5 py-3">
-              <FileText className="w-5 h-5 text-slate-400 dark:text-slate-500" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{file.name}</p>
-                <p className="text-xs text-slate-400 dark:text-slate-500">{formatSize(file.size)}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setFile(null);
-                  setResult(null);
-                  setInfo(null);
-                }}
-                className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3" data-testid="compress-options">
           <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Tingkat Kompresi")}</p>
           <div className="grid grid-cols-3 gap-2">
             {(["low", "medium", "high"] as const).map((l) => (
               <button
                 key={l}
                 type="button"
-                onClick={() => setCompressLevel(l)}
-                className={cn(
-                  "py-2.5 rounded-xl text-sm font-semibold border-2 transition-all capitalize",
-                  compressLevel === l
-                    ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
-                    : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300"
-                )}
+                onClick={() => setLevel(l)}
+                data-testid={`level-${l}`}
+                className={cn("py-2.5 rounded-xl text-sm font-semibold border-2 transition-all capitalize",
+                  level === l ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300")}
               >
                 {l === "low" ? tr("Ringan") : l === "medium" ? tr("Sedang") : tr("Tinggi")}
               </button>
             ))}
           </div>
           <p className="text-xs text-slate-400 dark:text-slate-500">
-            {compressLevel === "low" && tr("Kualitas gambar tetap tinggi, penghematan ukuran moderat.")}
-            {compressLevel === "medium" && tr("Keseimbangan terbaik antara kualitas dan ukuran file.")}
-            {compressLevel === "high" && tr("Penghematan ukuran maksimal, gambar dikompres & diperkecil lebih agresif.")}
+            {level === "low" && tr("Kualitas gambar tetap tinggi, penghematan ukuran moderat.")}
+            {level === "medium" && tr("Keseimbangan terbaik antara kualitas dan ukuran file.")}
+            {level === "high" && tr("Penghematan ukuran maksimal, gambar dikompres & diperkecil lebih agresif.")}
           </p>
+          <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
+            <GamatoCheckbox checked={strip} onChange={setStrip} label={tr("Hapus metadata (judul, penulis, XMP)")} />
+            <GamatoCheckbox checked={fastWeb} onChange={setFastWeb} label={tr("Optimalkan untuk web (Fast Web View)")} />
+          </div>
         </div>
 
         {result && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm" data-testid="compress-result">
             <div className="flex items-center justify-between text-sm">
               <div className="text-center flex-1">
                 <p className="text-slate-400 dark:text-slate-500 text-xs mb-1">{tr("Sebelum")}</p>
-                <p className="font-bold text-slate-700 dark:text-slate-200">{formatSize(result.original)}</p>
+                <p className="font-bold text-slate-700 dark:text-slate-200">{formatBytes(result.original)}</p>
               </div>
               <div className="text-indigo-500 font-bold text-lg px-3">→</div>
               <div className="text-center flex-1">
                 <p className="text-slate-400 dark:text-slate-500 text-xs mb-1">{tr("Sesudah")}</p>
-                <p className="font-bold text-green-600 dark:text-green-400">{formatSize(result.compressed)}</p>
+                <p className="font-bold text-green-600 dark:text-green-400">{formatBytes(result.compressed)}</p>
               </div>
             </div>
           </div>
         )}
 
-        <Btn onClick={handleRun} disabled={isWorking || !file} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Mengompres gambar & struktur PDF…")}
-            </>
-          ) : (
-            <>
-              <Zap className="w-4 h-4" />
-              {tr("Kompres PDF")}
-            </>
-          )}
+        <Btn onClick={handleRun} disabled={isWorking || src.status !== "ready"} className="w-full py-4 text-base" data-testid="compress-run">
+          {isWorking ? <><Loader2 className="w-4 h-4 animate-spin" />{tr("Mengompres gambar & struktur PDF…")}</> : <><Zap className="w-4 h-4" />{tr("Kompres PDF")}</>}
         </Btn>
       </div>
 
@@ -153,11 +102,12 @@ export const PdfCompress: React.FC = () => {
         desc={tr("Kurangi ukuran file")}
         points={[
           tr("Gambar JPEG di dalam PDF diperkecil & dikompres ulang — penghemat ukuran terbesar."),
-          tr("Struktur PDF dipadatkan (object streams) untuk file berbasis teks."),
-          tr("Gambar non-JPEG (PNG mentah) dibiarkan apa adanya agar tidak merusak kualitas."),
+          tr("Gambar hasil scan/screenshot (Flate) ikut dikonversi pada level Sedang/Tinggi."),
+          tr("Struktur PDF dipadatkan (qpdf) untuk file berbasis teks."),
+          tr("Tidak pernah menghasilkan file lebih besar dari aslinya."),
         ]}
-        info={info}
-        infoTone={msgStarts(info, "Gagal") ? "error" : "success"}
+        info={res?.text ?? null}
+        infoTone={res?.tone ?? "success"}
       />
     </div>
   );

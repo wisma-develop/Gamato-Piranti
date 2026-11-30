@@ -1,45 +1,57 @@
 import React, { useState } from "react";
-import { FilePlus, FileText, Trash2, Loader2, Zap } from "lucide-react";
+import { FilePlus, Loader2, Zap } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
 import { stampGamatoBranding } from "@/lib/pdfBranding";
-import { parsePageSpec } from "@/lib/pdf";
-import { Input, Btn } from "@/components/ui/primitives";
-import { Dropzone } from "@/components/ui/Dropzone";
+import { baseName } from "@/lib/pdfKit/source";
+import { deliverFiles, pdfBlob, type OutFile } from "@/lib/pdfKit/output";
+import { parseRanges } from "@/lib/pdfKit/pageSpec";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { useThumbDoc } from "@/hooks/useThumbDoc";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
+import { PageSelector, usePageSelection } from "@/components/pdf/PageSelector";
+import { Btn, Select } from "@/components/ui/primitives";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { tr } from "@/i18n";
 
-export const PdfExtract: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
-  const [pageSpec, setPageSpec] = useState("1-3");
-  const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+type OutMode = "one" | "each" | "ranges";
 
-  const addFiles = (incoming: File[]) => {
-    const pdf = incoming.find((f) => f.type === "application/pdf");
-    if (pdf) setFile(pdf);
-    setInfo(null);
-  };
+export const PdfExtract: React.FC = () => {
+  const src = usePdfSource();
+  const doc = useThumbDoc(src.bytes);
+  const selection = usePageSelection(src.pageCount);
+  const [outMode, setOutMode] = useState<OutMode>("one");
+  const [isWorking, setIsWorking] = useState(false);
+  const [res, setRes] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+
+  const picked = Array.from(selection.sel).sort((a, b) => a - b);
 
   const handleRun = async () => {
-    if (!file) return;
-    setInfo(null);
+    if (!src.bytes || !src.file || !picked.length) return;
+    setRes(null);
     setIsWorking(true);
     try {
-      const src = await PDFDocument.load(await fileToArrayBuffer(file));
-      const indices = parsePageSpec(pageSpec, src.getPageCount());
-      if (!indices.length) {
-        setInfo(tr("Rentang halaman tidak valid."));
-        return;
+      const srcDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
+      const base = baseName(src.file.name);
+      const groups: { pages: number[]; name: string }[] =
+        outMode === "one"
+          ? [{ pages: picked, name: "gamato-extract.pdf" }]
+          : outMode === "each"
+          ? picked.map((p) => ({ pages: [p], name: `gamato-${base}-hal-${p + 1}.pdf` }))
+          : parseRanges(selection.spec, src.pageCount).groups.map((g) => ({ pages: g, name: `gamato-${base}-hal-${g[0] + 1}-${g[g.length - 1] + 1}.pdf` }));
+      const files: OutFile[] = [];
+      for (const g of groups) {
+        const out = await PDFDocument.create();
+        (await out.copyPages(srcDoc, g.pages)).forEach((p) => out.addPage(p));
+        await stampGamatoBranding(out);
+        files.push({ name: g.name, blob: pdfBlob(await out.save()) });
       }
-      const doc = await PDFDocument.create();
-      (await doc.copyPages(src, indices)).forEach((p) => doc.addPage(p));
-      await stampGamatoBranding(doc);
-      downloadBlob(new Blob([await doc.save()], { type: "application/pdf" }), "gamato-extract.pdf");
-      setInfo(tr("{0} halaman diekstrak.", indices.length));
+      const kind = await deliverFiles(files, `gamato-${base}-ekstrak.zip`);
+      setRes({
+        text: kind === "zip" ? tr("{0} halaman diekstrak ke {1} file (ZIP).", picked.length, files.length) : tr("{0} halaman diekstrak.", picked.length),
+        tone: "success",
+      });
     } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal memproses PDF.")));
+      setRes({ text: err?.message || tr("Gagal memproses PDF."), tone: "error" });
     } finally {
       setIsWorking(false);
     }
@@ -48,59 +60,31 @@ export const PdfExtract: React.FC = () => {
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
       <div className="space-y-5">
-        <Dropzone
-          onFiles={addFiles}
-          accept="application/pdf"
-          multiple={false}
-          label={tr("Drop file PDF di sini")}
-          sublabel={tr("atau klik untuk browse")}
-          icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-          isDragging={isDragging}
-          setIsDragging={setIsDragging}
-        />
-
-        {file && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center gap-3 px-5 py-3">
-              <FileText className="w-5 h-5 text-slate-400 dark:text-slate-500" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{file.name}</p>
-                <p className="text-xs text-slate-400 dark:text-slate-500">{tr("{0} MB", (file.size / 1024 / 1024).toFixed(2))}</p>
-              </div>
-              <button type="button" onClick={() => setFile(null)} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                <Trash2 className="w-4 h-4" />
-              </button>
+        <PdfSourceBox src={src} onReset={() => { selection.reset(); setRes(null); }} />
+        {src.status === "ready" && (
+          <>
+            <PageSelector doc={doc} pageCount={src.pageCount} selection={selection} specLabel={tr("Rentang Halaman")} />
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
+              <Select label={tr("Hasil")} value={outMode} onChange={(e) => setOutMode(e.target.value as OutMode)}>
+                <option value="one">{tr("Satu PDF berisi halaman terpilih")}</option>
+                <option value="each">{tr("Satu PDF per halaman terpilih (ZIP)")}</option>
+                <option value="ranges">{tr("Satu PDF per rentang, pisahkan dengan titik koma (ZIP)")}</option>
+              </Select>
+              {outMode === "ranges" && <p className="mt-2 text-xs text-slate-400">{tr("Contoh: 1-3; 5; 8-10 → tiga file.")}</p>}
             </div>
-          </div>
+          </>
         )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-          <Input label={tr("Rentang Halaman")} value={pageSpec} onChange={(e) => setPageSpec(e.target.value)} placeholder={tr("contoh: 1-3,5,8-9")} />
-          <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Gunakan koma untuk memisah, tanda minus untuk rentang. Halaman mulai dari 1.")}</p>
-        </div>
-
-        <Btn onClick={handleRun} disabled={isWorking || !file} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Memproses…")}
-            </>
-          ) : (
-            <>
-              <Zap className="w-4 h-4" />
-              {tr("Ekstrak Halaman")}
-            </>
-          )}
+        <Btn onClick={handleRun} disabled={isWorking || src.status !== "ready" || !picked.length || !!selection.invalid} className="w-full py-4 text-base" data-testid="extract-run">
+          {isWorking ? <><Loader2 className="w-4 h-4 animate-spin" />{tr("Memproses…")}</> : <><Zap className="w-4 h-4" />{tr("Ekstrak {0} Halaman", picked.length || "")}</>}
         </Btn>
       </div>
-
       <ToolInfoPanel
         icon={<FilePlus className="w-5 h-5" />}
-        label={tr("Ekstrak Halaman")}
+        label={tr("Ekstrak")}
         desc={tr("Ambil halaman tertentu")}
-        points={[tr("Ambil halaman tertentu saja."), tr("Contoh: 1-3,5,10")]}
-        info={info}
-        infoTone={info?.includes("diekstrak") ? "success" : "error"}
+        points={[tr("Ambil halaman tertentu saja."), tr("Klik thumbnail atau ketik rentang: 1-3,5,10."), tr("Bisa jadi satu PDF atau banyak file (ZIP).")]}
+        info={res?.text ?? null}
+        infoTone={res?.tone ?? "success"}
       />
     </div>
   );

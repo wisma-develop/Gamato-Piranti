@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
-import { Layers, FileText, Trash2, Loader2, Zap, Type, Image as ImageIcon } from "lucide-react";
-import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
-import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
+import { Layers, Loader2, Zap, Type, Image as ImageIcon } from "lucide-react";
+import { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, type PDFPage } from "pdf-lib";
+import { downloadBlob } from "@/lib/file";
+import { pageGeo, visibleMatrix } from "@/lib/pdfKit/pageGeometry";
+import { PdfFonts } from "@/lib/pdfKit/pdfFonts";
+import { parsePages, invalidMessage } from "@/lib/pdfKit/pageSpec";
+import { usePdfSource } from "@/hooks/usePdfSource";
+import { PdfSourceBox } from "@/components/pdf/PdfSourceBox";
 import { stampGamatoBranding } from "@/lib/pdfBranding";
 import { loadGamatoIcon, loadGamatoIconPng, GAMATO_NAME } from "@/lib/gamatoIcon";
 import { cn } from "@/utils/cn";
@@ -10,7 +15,6 @@ import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
 import { Input, Select, Label, Btn } from "@/components/ui/primitives";
 import { GamatoSlider } from "@/components/ui/GamatoSlider";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
-import { Dropzone } from "@/components/ui/Dropzone";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { msgStarts, tr } from "@/i18n";
@@ -38,7 +42,8 @@ function hexToRgb01(hex: string) {
 }
 
 export const PdfWatermark: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
+  const src = usePdfSource();
+  const [range, setRange] = useState("");
   const [mode, setModeState] = useState<Mode>("text");
   const [imgFile, setImgFile] = useState<File | null>(null);
   const [iconLabel, setIconLabel] = useState(true);
@@ -51,7 +56,6 @@ export const PdfWatermark: React.FC = () => {
   const [position, setPosition] = useState<Position>("center");
   const [isWorking, setIsWorking] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
 
   // Memanaskan ikon agar ekspor pertama langsung siap.
   useEffect(() => { void loadGamatoIcon(); }, []);
@@ -63,24 +67,29 @@ export const PdfWatermark: React.FC = () => {
     else { setRotation(0); setPosition("bottom-right"); setOpacity(70); }
   };
 
-  const addFiles = (incoming: File[]) => {
-    const pdf = incoming.find((f) => f.type === "application/pdf");
-    if (pdf) setFile(pdf);
-    setInfo(null);
+  const rangeParsed = range.trim() && src.pageCount ? parsePages(range, src.pageCount) : null;
+  const rangeErr = rangeParsed ? invalidMessage(rangeParsed.invalid) : null;
+  /** Jalankan penggambaran dalam koordinat TAMPILAN halaman (memperhitungkan /Rotate & CropBox). */
+  const withVisible = (page: PDFPage, fn: (w: number, h: number) => void) => {
+    const g = pageGeo(page);
+    page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...visibleMatrix(g)));
+    try { fn(g.vw, g.vh); } finally { page.pushOperators(popGraphicsState()); }
   };
 
   const handleRun = async () => {
-    if (!file) return;
+    if (!src.bytes) return;
+    if (rangeErr) return;
     if (mode === "text" && !text.trim()) return;
     if (mode === "image" && !imgFile) return;
     setInfo(null);
     setIsWorking(true);
     try {
-      const pdfDoc = await PDFDocument.load(await fileToArrayBuffer(file));
-      const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+      const pdfDoc = await PDFDocument.load(src.bytes, { updateMetadata: false });
+      const fonts = new PdfFonts(pdfDoc);
       const wmColor = hexToRgb01(color);
       const alpha = opacity / 100;
-      const pages = pdfDoc.getPages();
+      const allPages = pdfDoc.getPages();
+      const pages = rangeParsed && rangeParsed.set.length ? allPages.filter((_, i) => rangeParsed.set.includes(i)) : allPages;
 
       if (mode !== "text") {
         // ── Ikon Gamato / gambar: digambar sebagai gambar PDF asli, diputar terhadap pusat kelompok ──
@@ -100,8 +109,7 @@ export const PdfWatermark: React.FC = () => {
         const lblFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
         const theta = (rotation * Math.PI) / 180;
         const cos = Math.cos(theta), sin = Math.sin(theta);
-        pages.forEach((page) => {
-          const { width, height } = page.getSize();
+        pages.forEach((page) => withVisible(page, (width, height) => {
           const iconW = (imgSize / 100) * width;
           const iconH = iconW / ratio;
           const fontPx = iconH * 0.36;
@@ -133,20 +141,20 @@ export const PdfWatermark: React.FC = () => {
           if (position.includes("top")) cy = height - margin - boxH / 2;
           else if (position.includes("bottom")) cy = margin + boxH / 2;
           drawGroup(cx, cy);
-        });
+        }));
         await stampGamatoBranding(pdfDoc);
         downloadBlob(new Blob([await pdfDoc.save() as BlobPart], { type: "application/pdf" }), "gamato-watermarked.pdf");
         setInfo(tr("Watermark diterapkan ke {0} halaman.", pages.length));
         return;
       }
 
-      pages.forEach((page) => {
-        const { width, height } = page.getSize();
-        const textWidth = font.widthOfTextAtSize(text, fontSize);
+      const wm = await fonts.pick(text, "sans", true);
+      pages.forEach((page) => withVisible(page, (width, height) => {
+        const textWidth = wm.font.widthOfTextAtSize(wm.text, fontSize);
         const margin = 24;
 
         const draw = (x: number, y: number) =>
-          page.drawText(text, { x, y, size: fontSize, font, color: wmColor, opacity: alpha, rotate: degrees(rotation) });
+          page.drawText(wm.text, { x, y, size: fontSize, font: wm.font, color: wmColor, opacity: alpha, rotate: degrees(rotation) });
 
         if (position === "tile") {
           const stepX = textWidth + 80;
@@ -173,7 +181,7 @@ export const PdfWatermark: React.FC = () => {
           y = margin;
         }
         draw(x, y);
-      });
+      }));
 
       await stampGamatoBranding(pdfDoc);
       downloadBlob(new Blob([await pdfDoc.save() as BlobPart], { type: "application/pdf" }), "gamato-watermarked.pdf");
@@ -189,31 +197,7 @@ export const PdfWatermark: React.FC = () => {
     <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
       <GamatoDesktopRecommended toolName="Watermark PDF" className="lg:col-span-full" />
       <div className="space-y-5">
-        <Dropzone
-          onFiles={addFiles}
-          accept="application/pdf"
-          multiple={false}
-          label={tr("Drop file PDF di sini")}
-          sublabel={tr("atau klik untuk browse")}
-          icon={<FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />}
-          isDragging={isDragging}
-          setIsDragging={setIsDragging}
-        />
-
-        {file && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center gap-3 px-5 py-3">
-              <FileText className="w-5 h-5 text-slate-400 dark:text-slate-500" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{file.name}</p>
-                <p className="text-xs text-slate-400 dark:text-slate-500">{tr("{0} MB", (file.size / 1024 / 1024).toFixed(2))}</p>
-              </div>
-              <button type="button" onClick={() => setFile(null)} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
+        <PdfSourceBox src={src} onReset={() => setInfo(null)} />
 
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
           <div className="grid grid-cols-3 gap-2" data-testid="pwm-modes">
@@ -299,7 +283,13 @@ export const PdfWatermark: React.FC = () => {
 
         {info && <GamatoInlineAlert message={info} tone={msgStarts(info, "Gagal") ? "error" : "success"} />}
 
-        <Btn onClick={handleRun} disabled={isWorking || !file || (mode === "text" && !text.trim()) || (mode === "image" && !imgFile)} className="w-full py-4 text-base">
+        {src.status === "ready" && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
+            <Input label={tr("Terapkan ke halaman (kosong = semua)")} value={range} onChange={(e) => setRange(e.target.value)} placeholder={tr("contoh: 1-3,5 atau ganjil")} data-testid="pwm-range" />
+            {rangeErr && <p className="mt-1.5 text-xs text-red-500">{rangeErr}</p>}
+          </div>
+        )}
+        <Btn onClick={handleRun} disabled={isWorking || src.status !== "ready" || !!rangeErr || (mode === "text" && !text.trim()) || (mode === "image" && !imgFile)} className="w-full py-4 text-base">
           {isWorking ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />

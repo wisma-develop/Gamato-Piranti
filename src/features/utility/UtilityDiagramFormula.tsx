@@ -172,8 +172,8 @@ export const UtilityDiagramFormula: React.FC = () => {
   const downloadPng = async () => {
     if (!diagramSvg) return;
     try {
-      const svgBlob = new Blob([diagramSvg], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(svgBlob);
+      // data: URL (bukan blob:) — SVG berisi <foreignObject> (label mermaid) di blob: URL membuat kanvas "tainted" di Chrome modern
+      const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(diagramSvg);
       const img = await loadImageFromUrl(url);
       const scale = 2;
       const w = (img.naturalWidth || img.width || 800) * scale;
@@ -182,7 +182,6 @@ export const UtilityDiagramFormula: React.FC = () => {
       ctx.fillStyle = isDark ? "#0f172a" : "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
       const blob = await canvasToBlob(canvas, "image/png");
       downloadBlob(blob, "gamato-diagram.png");
     } catch {

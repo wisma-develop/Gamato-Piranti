@@ -5,7 +5,7 @@ import { parseCsv, buildCsv } from "@/lib/csv";
 import { gridToXlsxBlob } from "@/lib/xlsxWriter";
 import { gridToPdfBlob } from "@/lib/pdfTable";
 import { readXlsxGrid } from "@/lib/officeReaders";
-import { loadPdfDocument, extractPageTextItems, groupIntoLines, lineToCells } from "@/lib/pdfRender";
+import { loadPdfDocument, extractPageTextItems, groupIntoLines, lineToCells } from "@/lib/pdfKit/pdfjsLazy";
 import { dataFormatToGrid, gridToJson, gridToTsv, type DataFormat } from "./dataFormats";
 
 export async function csvToXlsx(csvText: string): Promise<Blob> {
