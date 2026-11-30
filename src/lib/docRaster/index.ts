@@ -1,7 +1,7 @@
 // Pintu masuk "Dokumen ke Gambar": membuka PDF / Word / PowerPoint / Excel / CSV / teks / Markdown / RTF
 // dan menyediakan halaman yang bisa dirender ke kanvas pada DPI pilihan.
 
-import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfRender";
+import { loadPdfDocument, renderPageToCanvas } from "@/lib/pdfKit/pdfjsLazy";
 import { rasterizePage, type RasterDoc } from "./core";
 import { renderDocx } from "./docx";
 import { renderPptx } from "./pptx";
