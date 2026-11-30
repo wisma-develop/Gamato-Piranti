@@ -56,5 +56,5 @@ export async function slidesToPdfBlob(slides: SlideContent[], title: string, opt
   }
 
   if (opts.branding !== false) await stampGamatoBranding(pdfDoc);
-  return new Blob([await pdfDoc.save()], { type: "application/pdf" });
+  return new Blob([await pdfDoc.save() as BlobPart], { type: "application/pdf" });
 }

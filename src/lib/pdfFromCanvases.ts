@@ -26,5 +26,5 @@ export async function canvasesToA4PdfBlob(canvases: HTMLCanvasElement[], title: 
   }
   await stampGamatoBranding(pdfDoc);
   const pdfBytes = await pdfDoc.save();
-  return new Blob([pdfBytes], { type: "application/pdf" });
+  return new Blob([pdfBytes as BlobPart], { type: "application/pdf" });
 }

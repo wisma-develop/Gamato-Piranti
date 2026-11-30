@@ -61,5 +61,5 @@ export async function gridToPdfBlob(grid: string[][], title: string, opts: { bra
   });
 
   if (opts.branding !== false) await stampGamatoBranding(pdfDoc);
-  return new Blob([await pdfDoc.save()], { type: "application/pdf" });
+  return new Blob([await pdfDoc.save() as BlobPart], { type: "application/pdf" });
 }

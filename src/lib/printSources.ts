@@ -4,7 +4,7 @@
 // and then rendered with pdf.js, so every non-image source is handled uniformly.
 
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { loadPdfDocument } from "@/lib/pdfRender";
+import { loadPdfDocument } from "@/lib/pdfKit/pdfjsLazy";
 import { readDocxBlocks, readXlsxGrid, readPptxSlides, readRtfText } from "@/lib/officeReaders";
 import { exportPdfFromBlocks } from "@/features/docs/richtext/exportPdf";
 import { gridToPdfBlob } from "@/lib/pdfTable";

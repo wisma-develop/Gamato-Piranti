@@ -157,18 +157,52 @@ export async function readPptxSlides(file: File): Promise<SlideContent[]> {
  * the visible text of simple RTF documents (no complex formatting support).
  */
 export async function readRtfText(file: File): Promise<string> {
-  const raw = await file.text();
-  let text = raw;
-  // Drop font/color/style tables and other non-content control groups.
-  text = text.replace(/\{\\(fonttbl|colortbl|stylesheet|\*[^}]*)\{[^{}]*\}\}/g, "");
-  // Convert paragraph/line breaks to newlines before stripping control words.
-  text = text.replace(/\\par[d]?\b/g, "\n").replace(/\\line\b/g, "\n");
-  // Unescape hex-encoded characters like \'e9
-  text = text.replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  // Remove remaining control words (e.g. \b, \i0, \fs24) and groups braces.
-  text = text.replace(/\\[a-zA-Z]+-?\d*\s?/g, "");
-  text = text.replace(/[{}]/g, "");
-  // Collapse excessive blank lines/spaces.
-  text = text.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n");
-  return text.trim();
+  return rtfToText(await file.text());
+}
+
+const RTF_SKIP = new Set(["fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "headerl", "headerr", "footerl", "footerr", "listtable", "listoverridetable", "rsidtbl", "generator", "filetbl", "revtbl", "themedata", "colorschememapping", "latentstyles", "datastore", "xmlnstbl", "fldinst", "object", "private"]);
+const RTF_SYMBOLS: Record<string, string> = { bullet: "•", emdash: "—", endash: "–", lquote: "‘", rquote: "’", ldblquote: "“", rdblquote: "”", tab: "\t", emspace: " ", enspace: " ", qmspace: " ", line: "\n", par: "\n", page: "\n\n", sect: "\n\n" };
+
+/** Penguraian RTF dengan penanda grup: melewati tabel font/warna/gaya, memetakan \'hh (Windows-1252), \uN (Unicode), simbol umum. */
+export function rtfToText(raw: string): string {
+  const dec = new TextDecoder("windows-1252");
+  const out: string[] = [];
+  const stack: { skip: boolean; uc: number }[] = [];
+  let skip = false;
+  let uc = 1;
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === "{") { stack.push({ skip, uc }); i++; if (raw[i] === "\\" && raw[i + 1] === "*") { skip = true; i += 2; } continue; }
+    if (ch === "}") { const t = stack.pop(); if (t) { skip = t.skip; uc = t.uc; } i++; continue; }
+    if (ch === "\n" || ch === "\r") { i++; continue; }
+    if (ch !== "\\") { if (!skip) out.push(ch); i++; continue; }
+    i++;
+    const c = raw[i];
+    if (c === undefined) break;
+    if (c === "'") { const hex = raw.slice(i + 1, i + 3); i += 3; if (!skip && /^[0-9a-fA-F]{2}$/.test(hex)) out.push(dec.decode(Uint8Array.of(parseInt(hex, 16)))); continue; }
+    if (!/[a-zA-Z]/.test(c)) { i++; if (!skip) { if (c === "~") out.push("\u00a0"); else if (c === "_") out.push("\u2011"); else if (c === "-") { /* hyphen opsional */ } else if (c === "\\" || c === "{" || c === "}") out.push(c); else if (c === "\n" || c === "\r") out.push("\n"); } continue; }
+    let j = i;
+    while (j < n && /[a-zA-Z]/.test(raw[j])) j++;
+    const word = raw.slice(i, j);
+    let k = j;
+    if (raw[k] === "-") k++;
+    while (k < n && /\d/.test(raw[k])) k++;
+    const param = raw.slice(j, k);
+    i = raw[k] === " " ? k + 1 : k;
+    if (RTF_SKIP.has(word)) { skip = true; continue; }
+    if (word === "uc") { uc = parseInt(param || "1", 10); continue; }
+    if (word === "u") {
+      let code = parseInt(param, 10);
+      if (code < 0) code += 65536;
+      if (!skip && Number.isFinite(code)) out.push(String.fromCharCode(code));
+      // lewati karakter pengganti (ANSI) sebanyak \ucN
+      let skipN = uc;
+      while (skipN > 0 && i < n) { if (raw[i] === "\\" && raw[i + 1] === "'") i += 4; else i++; skipN--; }
+      continue;
+    }
+    if (!skip && RTF_SYMBOLS[word] !== undefined) out.push(RTF_SYMBOLS[word]);
+  }
+  return out.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }

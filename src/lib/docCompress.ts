@@ -14,7 +14,7 @@
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { compressPdf } from "@/lib/pdfCompress";
-import { loadPdfDocument } from "@/lib/pdfRender";
+import { loadPdfDocument } from "@/lib/pdfKit/pdfjsLazy";
 import { tr } from "@/i18n";
 
 export type DocKind = "pdf" | "ooxml" | "odf" | "epub" | "zip" | "image" | "wrap" | "unsupported";

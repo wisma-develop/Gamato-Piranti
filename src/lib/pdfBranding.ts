@@ -1,4 +1,5 @@
-import { PDFDocument, StandardFonts, rgb, type PDFImage } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix, type PDFImage } from "pdf-lib";
+import { pageGeo, visibleMatrix } from "@/lib/pdfKit/pageGeometry";
 import { GAMATO_NAME, GAMATO_SITE, loadGamatoIconPng } from "@/lib/gamatoIcon";
 import { tr } from "@/i18n";
 
@@ -59,7 +60,8 @@ export async function stampGamatoBranding(pdfDoc: PDFDocument, opts: StampBrandi
     const pages = opts.firstPageOnly ? pdfDoc.getPages().slice(0, 1) : pdfDoc.getPages();
 
     for (const page of pages) {
-      const { width, height } = page.getSize();
+      const geo = pageGeo(page); // ukuran & orientasi YANG TERLIHAT (memperhitungkan /Rotate dan CropBox)
+      const width = geo.vw, height = geo.vh;
       const minDim = Math.min(width, height);
       if (minDim < minPageSizePt) continue; // too small to stamp cleanly (e.g. label/sticker sized pages)
 
@@ -72,6 +74,7 @@ export async function stampGamatoBranding(pdfDoc: PDFDocument, opts: StampBrandi
       const gap = compact ? 3 : 4.5;
       const iconCenterY = marginY + iconH / 2;
 
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...visibleMatrix(geo)));
       let textX = marginX;
       if (logoImg) {
         const ratio = logoImg.width / logoImg.height || 1;
@@ -91,6 +94,7 @@ export async function stampGamatoBranding(pdfDoc: PDFDocument, opts: StampBrandi
         page.drawText(label, { x: textX, y: labelY, size: fontSize, font, color: rgb(0.4, 0.44, 0.5) });
         page.drawText(sub, { x: textX, y: labelY - lead, size: subFontSize, font, color: rgb(0.58, 0.61, 0.66) });
       }
+      page.pushOperators(popGraphicsState());
     }
   } catch {
     // Branding is a nice-to-have — never let it break an actual export.
