@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useId, useRef, useState } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { AnchoredPortal, useOutsideClose } from "@/components/ui/AnchoredPortal";
@@ -42,6 +42,8 @@ export const GamatoSelect: React.FC<
     wrapperClassName?: string;
   }
 > = ({ label, className, id, children, value, defaultValue, onChange, disabled, compact, wrapperClassName, ...rest }) => {
+  const autoId = useId();
+  const btnId = id ?? autoId;
   const isControlled = value !== undefined;
   const [internalValue, setInternalValue] = useState(() => (defaultValue !== undefined ? String(defaultValue) : ""));
   const [open, setOpen] = useState(false);
@@ -100,9 +102,9 @@ export const GamatoSelect: React.FC<
 
   return (
     <div ref={wrapRef} className={cn("relative", wrapperClassName)}>
-      {label && <label htmlFor={id} className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">{label}</label>}
+      {label && <label htmlFor={btnId} className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">{label}</label>}
       <button
-        id={id}
+        id={btnId}
         type="button"
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}

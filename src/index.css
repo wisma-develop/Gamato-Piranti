@@ -410,3 +410,28 @@ html.gp-live .gp-glass { -webkit-backdrop-filter: blur(14px) saturate(1.4); back
 .textLayer ::selection { background: rgba(79, 70, 229, 0.3); }
 .textLayer mark.gp-hit { color: transparent; background: rgba(250, 204, 21, 0.55); border-radius: 2px; }
 .textLayer mark.gp-hit.gp-cur { background: rgba(249, 115, 22, 0.7); }
+
+/* ── Doc Studio: tampilan isi dokumen (heading, kutipan, tabel, garis, pemisah halaman) ── */
+.gp-doc p { min-height: 1.4em; margin: 0.25rem 0; }
+.gp-doc h1, .gp-doc h2, .gp-doc h3, .gp-doc h4, .gp-doc h5, .gp-doc h6 { font-weight: 700; line-height: 1.25; margin: 0.9em 0 0.35em; }
+.gp-doc h1 { font-size: 1.9em; } .gp-doc h2 { font-size: 1.5em; } .gp-doc h3 { font-size: 1.25em; } .gp-doc h4 { font-size: 1.1em; }
+.gp-doc blockquote { margin: 0.5rem 0 0.5rem 0.5rem; padding-left: 1rem; border-left: 3px solid #94a3b8; color: #475569; font-style: italic; }
+.dark .gp-doc blockquote { color: #cbd5e1; }
+.gp-doc ul { list-style: disc; padding-left: 1.5rem; margin: 0.25rem 0; }
+.gp-doc ol { list-style: decimal; padding-left: 1.5rem; margin: 0.25rem 0; }
+.gp-doc ul ul, .gp-doc ol ul { list-style: circle; } .gp-doc ol ol { list-style: lower-alpha; } .gp-doc ol ol ol { list-style: lower-roman; }
+.gp-doc a { color: #4f46e5; text-decoration: underline; } .dark .gp-doc a { color: #818cf8; }
+.gp-doc img { border-radius: 0.5rem; cursor: pointer; max-width: 100%; margin: 0.5rem 0; }
+.gp-doc table { border-collapse: collapse; width: 100%; table-layout: fixed; margin: 0.5rem 0; }
+.gp-doc td, .gp-doc th { border: 1px solid #94a3b8; padding: 6px 8px; vertical-align: top; min-width: 48px; overflow-wrap: anywhere; }
+.gp-doc th { background-color: #f1f5f9; font-weight: 700; text-align: left; }
+.dark .gp-doc th { background-color: #1e293b; }
+.gp-doc hr { border: 0; border-top: 1px solid #94a3b8; margin: 0.75rem 0; }
+.gp-doc .gp-pagebreak { position: relative; height: 22px; margin: 0.5rem 0; user-select: none; }
+.gp-doc .gp-pagebreak::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px dashed #94a3b8; }
+.gp-doc .gp-pagebreak::after { content: attr(data-label); position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #fff; padding: 0 0.6rem; font-size: 11px; font-weight: 600; color: #64748b; }
+.dark .gp-doc .gp-pagebreak::after { background: #0f172a; }
+::highlight(gp-find) { background-color: #fef08a; color: #0f172a; }
+::highlight(gp-find-current) { background-color: #fb923c; color: #0f172a; }
+:root { --gp-sheet-bg: #ffffff; }
+.dark { --gp-sheet-bg: #0f172a; }

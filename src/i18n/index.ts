@@ -36,7 +36,7 @@ export const isEn = lang === "en";
 export const LOCALE = isEn ? "en-US" : "id-ID";
 
 let dict: Record<string, string> = {};
-if (isEn) dict = { ...(await import("./en")).EN, ...(await import("./en.docs")).EN_DOCS };
+if (isEn) dict = { ...(await import("./en.office")).EN_OFFICE, ...(await import("./en")).EN, ...(await import("./en.docs")).EN_DOCS };
 
 type MissSink = Set<string> | undefined;
 const missSink = (): MissSink => (typeof window !== "undefined" ? (window as unknown as { __gpMiss?: Set<string> }).__gpMiss : undefined);
