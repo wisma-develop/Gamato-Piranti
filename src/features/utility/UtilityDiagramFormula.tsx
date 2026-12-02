@@ -43,7 +43,39 @@ const DIAGRAM_TEMPLATES = [
     label: tr("Mindmap"),
     code: tr(`mindmap\n  root((Ide Bisnis))\n    Produk\n      Kualitas\n      Kemasan\n    Pemasaran\n      Sosial Media\n      Promosi\n    Keuangan\n      Modal\n      Untung`),
   },
+  {
+    id: "class",
+    label: tr("Class Diagram"),
+    code: tr(`classDiagram\n    class Pengguna {\n      +String nama\n      +String email\n      +masuk()\n    }\n    class Pesanan {\n      +int id\n      +hitungTotal()\n    }\n    Pengguna "1" --> "*" Pesanan : membuat`),
+  },
+  {
+    id: "state",
+    label: tr("State Diagram"),
+    code: tr(`stateDiagram-v2\n    [*] --> Draf\n    Draf --> Review : kirim\n    Review --> Disetujui : setuju\n    Review --> Draf : revisi\n    Disetujui --> [*]`),
+  },
+  {
+    id: "er",
+    label: tr("ER Diagram"),
+    code: tr(`erDiagram\n    PELANGGAN ||--o{ PESANAN : membuat\n    PESANAN ||--|{ ITEM : berisi\n    PRODUK ||--o{ ITEM : dijual\n    PELANGGAN {\n      int id\n      string nama\n    }`),
+  },
+  {
+    id: "gantt",
+    label: tr("Gantt"),
+    code: tr(`gantt\n    title Jadwal Proyek\n    dateFormat YYYY-MM-DD\n    section Perencanaan\n    Riset      :a1, 2026-01-05, 7d\n    Desain     :after a1, 10d\n    section Pengembangan\n    Coding     :2026-01-22, 20d\n    Uji coba   :10d`),
+  },
+  {
+    id: "journey",
+    label: tr("User Journey"),
+    code: tr(`journey\n    title Perjalanan Belanja Online\n    section Cari\n      Buka aplikasi: 5: Pembeli\n      Cari produk: 4: Pembeli\n    section Beli\n      Bayar: 3: Pembeli\n      Terima barang: 5: Pembeli, Kurir`),
+  },
 ] as const;
+
+const FORMULA_SYMBOLS: [string, string][] = [
+  ["a/b", "\\frac{a}{b}"], ["√", "\\sqrt{x}"], ["xⁿ", "x^{n}"], ["xₙ", "x_{n}"], ["Σ", "\\sum_{i=1}^{n}"], ["∫", "\\int_{a}^{b}"], ["lim", "\\lim_{x \\to 0}"],
+  ["±", "\\pm"], ["×", "\\times"], ["÷", "\\div"], ["≤", "\\leq"], ["≥", "\\geq"], ["≠", "\\neq"], ["≈", "\\approx"], ["∞", "\\infty"],
+  ["π", "\\pi"], ["θ", "\\theta"], ["α", "\\alpha"], ["β", "\\beta"], ["λ", "\\lambda"], ["Δ", "\\Delta"], ["Ω", "\\Omega"], ["→", "\\rightarrow"], ["∈", "\\in"],
+  ["( )", "\\left( x \\right)"], ["[ ]", "\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}"], ["sin", "\\sin\\theta"], ["log", "\\log_{b} x"],
+];
 
 const FORMULA_TEMPLATES = [
   { id: "pythagoras", label: tr("Pythagoras"), code: "a^2 + b^2 = c^2" },
@@ -99,6 +131,9 @@ export const UtilityDiagramFormula: React.FC = () => {
   const formulaRef = useRef<HTMLDivElement>(null);
   const [formulaError, setFormulaError] = useState<string | null>(null);
 
+  const [theme, setTheme] = useState<"auto" | "default" | "neutral" | "forest" | "dark">("auto");
+  const [formulaDisplay, setFormulaDisplay] = useState(true);
+  const [formulaSize, setFormulaSize] = useState(1.25);
   const idCounter = useRef(0);
 
   const renderDiagram = useCallback(async (code: string) => {
@@ -111,12 +146,15 @@ export const UtilityDiagramFormula: React.FC = () => {
     try {
       const mod = await import("mermaid");
       const mermaid = mod.default;
+      // htmlLabels:false → label berupa <text> SVG murni (bukan <foreignObject>); tanpa ini kanvas "tainted" dan Unduh PNG gagal.
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
-        theme: isDark ? "dark" : "default",
-        fontFamily: "inherit",
-      });
+        theme: (theme === "auto" ? (isDark ? "dark" : "default") : theme) as "default",
+        fontFamily: "Arial, Helvetica, sans-serif",
+        htmlLabels: false,
+        flowchart: { htmlLabels: false },
+      } as Parameters<typeof mermaid.initialize>[0]);
       idCounter.current += 1;
       const id = `gp-mermaid-${Date.now()}-${idCounter.current}`;
       const { svg } = await mermaid.render(id, code);
@@ -128,7 +166,7 @@ export const UtilityDiagramFormula: React.FC = () => {
     } finally {
       setIsRendering(false);
     }
-  }, [isDark]);
+  }, [isDark, theme]);
 
   const renderFormula = useCallback(async (code: string) => {
     setFormulaError(null);
@@ -140,11 +178,34 @@ export const UtilityDiagramFormula: React.FC = () => {
     try {
       const mod = await import("katex");
       const katex = mod.default;
-      katex.render(code, formulaRef.current, { throwOnError: false, displayMode: true, strict: false });
+      katex.render(code, formulaRef.current, { throwOnError: false, displayMode: formulaDisplay, strict: false });
     } catch (err: any) {
       setFormulaError(err?.message || tr("Rumus tidak valid."));
     }
   }, []);
+
+  const insertFormulaSnippet = (snippet: string) => {
+    const ta = document.getElementById("gp-formula-code") as HTMLTextAreaElement | null;
+    const start = ta?.selectionStart ?? formulaCode.length;
+    const end = ta?.selectionEnd ?? formulaCode.length;
+    setFormulaCode(formulaCode.slice(0, start) + snippet + formulaCode.slice(end));
+    requestAnimationFrame(() => {
+      ta?.focus();
+      const pos = start + snippet.length;
+      ta?.setSelectionRange(pos, pos);
+    });
+  };
+
+  const copyMathMl = async () => {
+    try {
+      const katex = (await import("katex")).default;
+      const html = katex.renderToString(formulaCode, { throwOnError: false, displayMode: true, output: "mathml", strict: false });
+      const m = /<math[\s\S]*<\/math>/.exec(html);
+      await copyToClipboard(m ? m[0] : html);
+    } catch {
+      setFormulaError(tr("Gagal membuat MathML."));
+    }
+  };
 
   useEffect(() => {
     if (mode !== "diagram") return;
@@ -153,7 +214,7 @@ export const UtilityDiagramFormula: React.FC = () => {
     }, 450);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [diagramCode, mode, isDark]);
+  }, [diagramCode, mode, isDark, theme]);
 
   useEffect(() => {
     if (mode !== "formula") return;
@@ -162,18 +223,27 @@ export const UtilityDiagramFormula: React.FC = () => {
     }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formulaCode, mode]);
+  }, [formulaCode, mode, formulaDisplay]);
 
   const downloadSvg = () => {
     if (!diagramSvg) return;
-    downloadBlob(new Blob([diagramSvg], { type: "image/svg+xml" }), "gamato-diagram.svg");
+    downloadBlob(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${toXmlSvg(diagramSvg)}`], { type: "image/svg+xml" }), "gamato-diagram.svg");
   };
+
+  /** String SVG dari Mermaid berupa HTML-serialisasi (mis. <br> tak tertutup) → <img> menolaknya. Dinormalisasi menjadi XML valid. */
+  function toXmlSvg(svg: string): string {
+    const doc = new DOMParser().parseFromString(svg, "text/html");
+    const el = doc.querySelector("svg");
+    if (!el) return svg;
+    if (!el.getAttribute("xmlns")) el.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    return new XMLSerializer().serializeToString(el);
+  }
 
   const downloadPng = async () => {
     if (!diagramSvg) return;
     try {
       // data: URL (bukan blob:) — SVG berisi <foreignObject> (label mermaid) di blob: URL membuat kanvas "tainted" di Chrome modern
-      const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(diagramSvg);
+      const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(toXmlSvg(diagramSvg));
       const img = await loadImageFromUrl(url);
       const scale = 2;
       const w = (img.naturalWidth || img.width || 800) * scale;
@@ -184,7 +254,8 @@ export const UtilityDiagramFormula: React.FC = () => {
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       const blob = await canvasToBlob(canvas, "image/png");
       downloadBlob(blob, "gamato-diagram.png");
-    } catch {
+    } catch (err) {
+      console.error("PNG export failed:", err instanceof Error ? err.message : err);
       setDiagramError(tr("Gagal mengekspor PNG."));
     }
   };
@@ -241,6 +312,16 @@ export const UtilityDiagramFormula: React.FC = () => {
               </div>
               <UndoRedoBar canUndo={diagramHistory.canUndo} canRedo={diagramHistory.canRedo} onUndo={diagramHistory.undo} onRedo={diagramHistory.redo} hideLabel />
             </div>
+            <div className="max-w-xs">
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="gp-diagram-theme">{tr("Tema diagram")}</label>
+              <select id="gp-diagram-theme" value={theme} onChange={(e) => setTheme(e.target.value as typeof theme)} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2 text-sm">
+                <option value="auto">{tr("Otomatis (ikuti mode gelap)")}</option>
+                <option value="default">{tr("Standar")}</option>
+                <option value="neutral">{tr("Netral")}</option>
+                <option value="forest">{tr("Hutan")}</option>
+                <option value="dark">{tr("Gelap")}</option>
+              </select>
+            </div>
             <Textarea
               label={tr("Sintaks Diagram (Mermaid)")}
               rows={10}
@@ -288,7 +369,22 @@ export const UtilityDiagramFormula: React.FC = () => {
               </div>
               <UndoRedoBar canUndo={formulaHistory.canUndo} canRedo={formulaHistory.canRedo} onUndo={formulaHistory.undo} onRedo={formulaHistory.redo} hideLabel />
             </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={tr("Palet simbol")}>
+              {FORMULA_SYMBOLS.map(([label, snippet]) => (
+                <button
+                  key={snippet}
+                  type="button"
+                  title={snippet}
+                  aria-label={`${tr("Sisipkan")} ${snippet}`}
+                  onClick={() => insertFormulaSnippet(snippet)}
+                  className="min-w-9 h-8 px-2 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <Textarea
+              id="gp-formula-code"
               label={tr("Kode Rumus (LaTeX)")}
               rows={4}
               value={formulaCode}
@@ -297,14 +393,30 @@ export const UtilityDiagramFormula: React.FC = () => {
             />
             {formulaError && <p className="text-sm text-red-600 dark:text-red-400">{formulaError}</p>}
 
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={formulaDisplay} onChange={(e) => setFormulaDisplay(e.target.checked)} className="accent-indigo-600" />
+                {tr("Mode tampilan (display)")}
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                {tr("Ukuran")}
+                <input type="range" min={0.8} max={3} step={0.05} value={formulaSize} onChange={(e) => setFormulaSize(parseFloat(e.target.value))} aria-label={tr("Ukuran rumus")} className="accent-indigo-600" />
+              </label>
+            </div>
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-8 shadow-sm min-h-[180px] flex items-center justify-center overflow-auto">
-              <div ref={formulaRef} className="text-slate-900 dark:text-slate-100 text-lg" />
+              <div ref={formulaRef} className="text-slate-900 dark:text-slate-100" style={{ fontSize: `${formulaSize}rem` }} />
             </div>
 
-            <Btn onClick={() => copyToClipboard(formulaCode)} variant="secondary" className="gap-2 text-xs">
-              <Copy className="w-3.5 h-3.5" />
-              {tr("Salin Kode LaTeX")}
-            </Btn>
+            <div className="flex flex-wrap gap-2">
+              <Btn onClick={() => copyToClipboard(formulaCode)} variant="secondary" className="gap-2 text-xs">
+                <Copy className="w-3.5 h-3.5" />
+                {tr("Salin Kode LaTeX")}
+              </Btn>
+              <Btn onClick={copyMathMl} variant="secondary" className="gap-2 text-xs">
+                <Copy className="w-3.5 h-3.5" />
+                {tr("Salin MathML (untuk Word)")}
+              </Btn>
+            </div>
           </div>
         )}
       </div>
