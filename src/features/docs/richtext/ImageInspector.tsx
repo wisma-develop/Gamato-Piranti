@@ -13,7 +13,7 @@ interface Rect {
 
 interface ImageInspectorProps {
   /** Positioning context — the scrollable wrapper the editor lives in. */
-  containerRef: React.RefObject<HTMLDivElement>;
+  containerRef: React.RefObject<HTMLDivElement | null>;
   img: HTMLImageElement;
   onChanged: () => void; // called after any mutation so DocTools can re-sync stats/history
   onDeselect: () => void;

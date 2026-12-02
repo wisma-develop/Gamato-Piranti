@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, X, Pencil, Table2 } from "lucide-react";
+import { Plus, X, Pencil, Table2, ChevronUp, ChevronDown, Search as SearchIcon } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { sanitizeFileName } from "@/utils/sanitize";
 import { downloadBlob, fileToArrayBuffer } from "@/lib/file";
-import { readXlsxGrid } from "@/lib/officeReaders";
+import { readXlsxWorkbook } from "./sheet/importXlsx";
 import { useHistoryState } from "@/hooks/useHistoryState";
 import { useAutosave, useDraft } from "@/hooks/useAutosave";
 import { AutosaveBar } from "@/components/ui/AutosaveBar";
 import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
 import { useToast } from "@/components/ui/GamatoToast";
-import { colIndexToLabel, isErrorValue, type CellAddr } from "./sheet/formulaEngine";
+import { adjustFormulaForOp, colIndexToLabel, isErrorValue, rewriteRefs, shiftFormula, type CellAddr, type StructuralOp } from "./sheet/formulaEngine";
 import {
   cellKey,
   computeSheet,
@@ -21,11 +21,12 @@ import {
   type CellFormat,
   type SheetData,
 } from "./sheet/sheetModel";
+import { parseCellAddr } from "./sheet/formulaEngine";
 import { sheetToXlsxBlob } from "./sheet/exportXlsx";
 import { sheetToPdfBlob } from "./sheet/exportPdf";
 import { SheetToolbar } from "./sheet/SheetToolbar";
 import { copyText, readClipboardText } from "@/lib/permissions";
-import { msgStarts, tr } from "@/i18n";
+import { LOCALE, msgStarts, tr } from "@/i18n";
 
 const ROW_HEADER_WIDTH = 44;
 const DEFAULT_COL_WIDTH = 96;
@@ -95,7 +96,7 @@ export const SheetStudio: React.FC = () => {
   const editResolvedRef = useRef(false);
   const { showToast } = useToast();
 
-  const values = useMemo(() => computeSheet(activeSheet), [activeSheet.cells, activeSheet.rowCount, activeSheet.colCount]);
+  const values = useMemo(() => computeSheet(activeSheet, sheets), [sheets, activeSheet]);
 
   const activeAddr = selection.focus;
   const activeCellData = activeSheet.cells[cellKey(activeAddr)];
@@ -181,69 +182,272 @@ export const SheetStudio: React.FC = () => {
   }, [selection, mutateActiveSheet]);
 
   // ─── Row / column structural edits ──────────────────────────────────
+  // Sisip/hapus menggeser sel DAN menyesuaikan rumus di semua sheet yang merujuk ke sheet ini (A3 → A4, rentang melebar/menyusut, #REF! bila dihapus).
+  const applyStructural = useCallback(
+    (op: StructuralOp) => {
+      const targetName = activeSheet.name;
+      history.set((prev) =>
+        prev.map((sh, i) => {
+          const isTarget = i === activeIdx;
+          const next: SheetData["cells"] = {};
+          for (const [key, cell] of Object.entries(sh.cells)) {
+            let nk = key;
+            if (isTarget) {
+              const m = /^([A-Za-z]+)(\d+)$/.exec(key);
+              if (!m) continue;
+              let col = colIndexFromLabel(m[1]);
+              let row = parseInt(m[2], 10) - 1;
+              if (op.kind === "insertRow" && row >= op.at) row += op.count;
+              else if (op.kind === "deleteRow") {
+                if (row >= op.from && row <= op.to) continue;
+                if (row > op.to) row -= op.to - op.from + 1;
+              } else if (op.kind === "insertCol" && col >= op.at) col += op.count;
+              else if (op.kind === "deleteCol") {
+                if (col >= op.from && col <= op.to) continue;
+                if (col > op.to) col -= op.to - op.from + 1;
+              }
+              nk = cellKey({ col, row });
+            }
+            const raw = cell.raw.startsWith("=") ? adjustFormulaForOp(cell.raw, op, sh.name, targetName) : cell.raw;
+            next[nk] = raw === cell.raw ? cell : { ...cell, raw };
+          }
+          if (!isTarget) return { ...sh, cells: next };
+          let { rowCount, colCount } = sh;
+          let colWidths = sh.colWidths;
+          if (op.kind === "insertRow") rowCount += op.count;
+          else if (op.kind === "deleteRow") rowCount -= op.to - op.from + 1;
+          else if (op.kind === "insertCol") colCount += op.count;
+          else if (op.kind === "deleteCol") colCount -= op.to - op.from + 1;
+          if (colWidths && (op.kind === "insertCol" || op.kind === "deleteCol")) {
+            const moved: Record<number, number> = {};
+            for (const [k, w] of Object.entries(colWidths)) {
+              let c = Number(k);
+              if (op.kind === "insertCol") { if (c >= op.at) c += op.count; }
+              else { if (c >= op.from && c <= op.to) continue; if (c > op.to) c -= op.to - op.from + 1; }
+              moved[c] = w;
+            }
+            colWidths = moved;
+          }
+          return { ...sh, cells: next, rowCount, colCount, colWidths };
+        })
+      );
+    },
+    [activeIdx, activeSheet.name, history]
+  );
+
   const insertRow = useCallback(() => {
-    const at = normalizeRange(selection).r2 + 1;
-    mutateActiveSheet((sheet: SheetData) => {
-      const nextCells: SheetData["cells"] = {};
-      for (const [key, cell] of Object.entries(sheet.cells)) {
-        const m = /^([A-Za-z]+)(\d+)$/.exec(key)!;
-        const parsed = { col: colIndexFromLabel(m[1]), row: parseInt(m[2], 10) - 1 };
-        const newRow = parsed.row >= at ? parsed.row + 1 : parsed.row;
-        nextCells[cellKey({ col: parsed.col, row: newRow })] = cell;
-      }
-      return { ...sheet, rowCount: sheet.rowCount + 1, cells: nextCells };
-    });
-    setInfo(tr("Baris baru ditambahkan. Referensi rumus lintas-baris tidak otomatis disesuaikan."));
-  }, [selection, mutateActiveSheet]);
+    applyStructural({ kind: "insertRow", at: normalizeRange(selection).r2 + 1, count: 1 });
+    setInfo(tr("Baris baru ditambahkan; rumus yang merujuk ke baris di bawahnya disesuaikan otomatis."));
+  }, [selection, applyStructural]);
 
   const insertCol = useCallback(() => {
-    const at = normalizeRange(selection).c2 + 1;
-    mutateActiveSheet((sheet: SheetData) => {
-      const nextCells: SheetData["cells"] = {};
-      for (const [key, cell] of Object.entries(sheet.cells)) {
-        const m = /^([A-Za-z]+)(\d+)$/.exec(key)!;
-        const parsed = { col: colIndexFromLabel(m[1]), row: parseInt(m[2], 10) - 1 };
-        const newCol = parsed.col >= at ? parsed.col + 1 : parsed.col;
-        nextCells[cellKey({ col: newCol, row: parsed.row })] = cell;
-      }
-      return { ...sheet, colCount: sheet.colCount + 1, cells: nextCells };
-    });
-    setInfo(tr("Kolom baru ditambahkan. Referensi rumus lintas-kolom tidak otomatis disesuaikan."));
-  }, [selection, mutateActiveSheet]);
+    applyStructural({ kind: "insertCol", at: normalizeRange(selection).c2 + 1, count: 1 });
+    setInfo(tr("Kolom baru ditambahkan; rumus yang merujuk ke kolom di kanannya disesuaikan otomatis."));
+  }, [selection, applyStructural]);
 
   const deleteRow = useCallback(() => {
     const { r1, r2 } = normalizeRange(selection);
-    mutateActiveSheet((sheet: SheetData) => {
-      if (sheet.rowCount - (r2 - r1 + 1) < 1) return sheet;
-      const nextCells: SheetData["cells"] = {};
-      for (const [key, cell] of Object.entries(sheet.cells)) {
-        const m = /^([A-Za-z]+)(\d+)$/.exec(key)!;
-        const parsed = { col: colIndexFromLabel(m[1]), row: parseInt(m[2], 10) - 1 };
-        if (parsed.row >= r1 && parsed.row <= r2) continue;
-        const newRow = parsed.row > r2 ? parsed.row - (r2 - r1 + 1) : parsed.row;
-        nextCells[cellKey({ col: parsed.col, row: newRow })] = cell;
-      }
-      return { ...sheet, rowCount: sheet.rowCount - (r2 - r1 + 1), cells: nextCells };
-    });
-    setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
-  }, [selection, mutateActiveSheet]);
+    if (activeSheet.rowCount - (r2 - r1 + 1) < 1) return;
+    applyStructural({ kind: "deleteRow", from: r1, to: r2 });
+    setSelection({ anchor: { row: Math.min(r1, activeSheet.rowCount - (r2 - r1 + 2)), col: 0 }, focus: { row: Math.min(r1, activeSheet.rowCount - (r2 - r1 + 2)), col: 0 } });
+  }, [selection, applyStructural, activeSheet.rowCount]);
 
   const deleteCol = useCallback(() => {
     const { c1, c2 } = normalizeRange(selection);
-    mutateActiveSheet((sheet: SheetData) => {
-      if (sheet.colCount - (c2 - c1 + 1) < 1) return sheet;
-      const nextCells: SheetData["cells"] = {};
-      for (const [key, cell] of Object.entries(sheet.cells)) {
-        const m = /^([A-Za-z]+)(\d+)$/.exec(key)!;
-        const parsed = { col: colIndexFromLabel(m[1]), row: parseInt(m[2], 10) - 1 };
-        if (parsed.col >= c1 && parsed.col <= c2) continue;
-        const newCol = parsed.col > c2 ? parsed.col - (c2 - c1 + 1) : parsed.col;
-        nextCells[cellKey({ col: newCol, row: parsed.row })] = cell;
-      }
-      return { ...sheet, colCount: sheet.colCount - (c2 - c1 + 1), cells: nextCells };
-    });
+    if (activeSheet.colCount - (c2 - c1 + 1) < 1) return;
+    applyStructural({ kind: "deleteCol", from: c1, to: c2 });
     setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
-  }, [selection, mutateActiveSheet]);
+  }, [selection, applyStructural, activeSheet.colCount]);
+
+  // ─── Isi, urut, garis tepi, bekukan, cari ───────────────────────────
+  const fill = useCallback(
+    (dir: "down" | "right") => {
+      const { r1, r2, c1, c2 } = normalizeRange(selection);
+      mutateActiveSheet((sheet: SheetData) => {
+        const next = { ...sheet.cells };
+        if (dir === "down") {
+          if (r1 === r2) return sheet;
+          for (let c = c1; c <= c2; c++) {
+            const src = sheet.cells[cellKey({ row: r1, col: c })];
+            for (let r = r1 + 1; r <= r2; r++) {
+              const key = cellKey({ row: r, col: c });
+              const raw = src ? shiftFormula(src.raw, r - r1, 0) : "";
+              if (!src || (raw === "" && !src.format)) delete next[key];
+              else next[key] = { raw, format: src.format };
+            }
+          }
+        } else {
+          if (c1 === c2) return sheet;
+          for (let r = r1; r <= r2; r++) {
+            const src = sheet.cells[cellKey({ row: r, col: c1 })];
+            for (let c = c1 + 1; c <= c2; c++) {
+              const key = cellKey({ row: r, col: c });
+              const raw = src ? shiftFormula(src.raw, 0, c - c1) : "";
+              if (!src || (raw === "" && !src.format)) delete next[key];
+              else next[key] = { raw, format: src.format };
+            }
+          }
+        }
+        return { ...sheet, cells: next };
+      });
+    },
+    [selection, mutateActiveSheet]
+  );
+
+  const sortSelection = useCallback(
+    (asc: boolean) => {
+      let { r1, r2, c1, c2 } = normalizeRange(selection);
+      const keyCol = selection.focus.col;
+      const single = r1 === r2 && c1 === c2;
+      if (single) {
+        // satu sel → urutkan seluruh area data
+        let maxR = -1, maxC = -1;
+        for (const k of Object.keys(activeSheet.cells)) {
+          const a = parseCellAddr(k);
+          if (a && activeSheet.cells[k].raw !== "") { maxR = Math.max(maxR, a.row); maxC = Math.max(maxC, a.col); }
+        }
+        if (maxR < 1) { setInfo(tr("Tidak ada data untuk diurutkan.")); return; }
+        r1 = 0; r2 = maxR; c1 = 0; c2 = maxC;
+      }
+      const isNum = (v: unknown) => typeof v === "number";
+      const rowVals = (r: number) => Array.from({ length: c2 - c1 + 1 }, (_, i) => values[cellKey({ row: r, col: c1 + i })] ?? null);
+      const first = rowVals(r1), second = r2 > r1 ? rowVals(r1 + 1) : [];
+      const firstFilled = first.filter((v) => v !== null && v !== "");
+      const firstText = firstFilled.filter((v) => typeof v === "string" && Number.isNaN(Number(v)));
+      // judul = baris pertama didominasi teks (mis. "Nama, Qty" + satu sel total angka di sisi), dan baris kedua memuat angka
+      const keyFirst = values[cellKey({ row: r1, col: keyCol })];
+      const hasHeader = r2 > r1 && firstFilled.length > 0 && firstText.length * 2 >= firstFilled.length && typeof keyFirst === "string" && Number.isNaN(Number(keyFirst)) && second.some((v) => isNum(v));
+      const start = hasHeader ? r1 + 1 : r1;
+      if (r2 - start < 1) return;
+      const rows: number[] = [];
+      for (let r = start; r <= r2; r++) rows.push(r);
+      const keyOf = (r: number) => values[cellKey({ row: r, col: keyCol })] ?? null;
+      const rank = (v: unknown) => (v === null || v === "" ? 3 : isErrorValue(v) ? 2 : typeof v === "number" ? 0 : 1);
+      const sorted = [...rows].sort((a, b) => {
+        const va = keyOf(a), vb = keyOf(b);
+        const ra = rank(va), rb = rank(vb);
+        if (ra === 3 || rb === 3) return ra - rb; // kosong selalu di akhir
+        if (ra !== rb) return asc ? ra - rb : rb - ra;
+        const cmp = isNum(va) && isNum(vb) ? (va as number) - (vb as number) : String(va).localeCompare(String(vb), undefined, { sensitivity: "base", numeric: true });
+        return asc ? cmp : -cmp;
+      });
+      mutateActiveSheet((sheet: SheetData) => {
+        const next = { ...sheet.cells };
+        const snapshot = new Map<string, SheetData["cells"][string] | undefined>();
+        for (const r of rows) for (let c = c1; c <= c2; c++) snapshot.set(cellKey({ row: r, col: c }), sheet.cells[cellKey({ row: r, col: c })]);
+        sorted.forEach((origRow, idx) => {
+          const destRow = start + idx;
+          for (let c = c1; c <= c2; c++) {
+            const src = snapshot.get(cellKey({ row: origRow, col: c }));
+            const dKey = cellKey({ row: destRow, col: c });
+            if (!src) delete next[dKey];
+            else next[dKey] = { ...src, raw: shiftFormula(src.raw, destRow - origRow, 0) };
+          }
+        });
+        return { ...sheet, cells: next };
+      });
+      setInfo(asc ? tr("Diurutkan A→Z berdasarkan kolom {0}.", colIndexToLabel(keyCol)) : tr("Diurutkan Z→A berdasarkan kolom {0}.", colIndexToLabel(keyCol)));
+    },
+    [selection, activeSheet.cells, values, mutateActiveSheet]
+  );
+
+  const applyBorders = useCallback(
+    (mode: "all" | "outer" | "bottom" | "top" | "none") => {
+      const { r1, r2, c1, c2 } = normalizeRange(selection);
+      mutateActiveSheet((sheet: SheetData) => {
+        const next = { ...sheet.cells };
+        for (let r = r1; r <= r2; r++) {
+          for (let c = c1; c <= c2; c++) {
+            const key = cellKey({ row: r, col: c });
+            const ex = next[key];
+            const prev = ex?.format?.borders ?? {};
+            let b: NonNullable<CellFormat["borders"]> | undefined;
+            if (mode === "none") b = undefined;
+            else if (mode === "all") b = { t: true, r: true, b: true, l: true };
+            else if (mode === "outer") b = { ...prev, ...(r === r1 ? { t: true } : {}), ...(r === r2 ? { b: true } : {}), ...(c === c1 ? { l: true } : {}), ...(c === c2 ? { r: true } : {}) };
+            else if (mode === "top") b = { ...prev, ...(r === r1 ? { t: true } : {}) };
+            else b = { ...prev, ...(r === r2 ? { b: true } : {}) };
+            next[key] = { raw: ex?.raw ?? "", format: { ...ex?.format, borders: b && Object.keys(b).length ? b : undefined } };
+          }
+        }
+        return { ...sheet, cells: next };
+      });
+    },
+    [selection, mutateActiveSheet]
+  );
+
+  // Cari & ganti
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [findCase, setFindCase] = useState(false);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const cellMatches = useCallback(
+    (key: string) => {
+      if (!findText) return false;
+      const raw = activeSheet.cells[key]?.raw ?? "";
+      const shown = formatCellValue(values[key] ?? null, activeSheet.cells[key]?.format);
+      const q = findCase ? findText : findText.toLowerCase();
+      return (findCase ? raw : raw.toLowerCase()).includes(q) || (findCase ? shown : shown.toLowerCase()).includes(q);
+    },
+    [findText, findCase, activeSheet.cells, values]
+  );
+  const findStep = useCallback(
+    (dir: 1 | -1) => {
+      if (!findText) return;
+      const total = activeSheet.rowCount * activeSheet.colCount;
+      const startIdx = activeAddr.row * activeSheet.colCount + activeAddr.col;
+      for (let i = 1; i <= total; i++) {
+        const idx = (((startIdx + dir * i) % total) + total) % total;
+        const addr = { row: Math.floor(idx / activeSheet.colCount), col: idx % activeSheet.colCount };
+        if (cellMatches(cellKey(addr))) {
+          setSelection({ anchor: addr, focus: addr });
+          setInfo(null);
+          return;
+        }
+      }
+      setInfo(tr("Tidak ada hasil untuk \"{0}\".", findText));
+    },
+    [findText, activeSheet.rowCount, activeSheet.colCount, activeAddr, cellMatches]
+  );
+  const replaceAll = useCallback(() => {
+    if (!findText) return;
+    let count = 0;
+    const re = new RegExp(findText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), findCase ? "g" : "gi");
+    mutateActiveSheet((sheet: SheetData) => {
+      const next = { ...sheet.cells };
+      for (const [k, cell] of Object.entries(sheet.cells)) {
+        if (!cell.raw || !re.test(cell.raw)) { re.lastIndex = 0; continue; }
+        re.lastIndex = 0;
+        next[k] = { ...cell, raw: cell.raw.replace(re, () => { count++; return replaceText; }) };
+      }
+      return { ...sheet, cells: next };
+    });
+    setInfo(count ? tr("{0} kemunculan diganti.", count) : tr("Tidak ada hasil untuk \"{0}\".", findText));
+  }, [findText, findCase, replaceText, mutateActiveSheet]);
+
+  // Lebar kolom: seret tepi header
+  const [liveCol, setLiveCol] = useState<{ col: number; w: number } | null>(null);
+  const startResize = (e: React.MouseEvent, col: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = activeSheet.colWidths?.[col] ?? DEFAULT_COL_WIDTH;
+    let w = startW;
+    const move = (ev: MouseEvent) => {
+      w = Math.max(40, Math.min(600, Math.round(startW + ev.clientX - startX)));
+      setLiveCol({ col, w });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      setLiveCol(null);
+      if (w !== startW) mutateActiveSheet((sh: SheetData) => ({ ...sh, colWidths: { ...sh.colWidths, [col]: w } }));
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const colWidthOf = (c: number) => (liveCol && liveCol.col === c ? liveCol.w : activeSheet.colWidths?.[c] ?? DEFAULT_COL_WIDTH);
 
   // ─── Sheet tabs ──────────────────────────────────────────────────────
   const addSheet = useCallback(() => {
@@ -263,8 +467,27 @@ export const SheetStudio: React.FC = () => {
 
   const renameSheet = useCallback(
     (idx: number, name: string) => {
-      const clean = name.trim() || tr("Sheet{0}", idx + 1);
-      history.set((prev) => prev.map((s, i) => (i === idx ? { ...s, name: clean } : s)));
+      let clean = name.trim().replace(/[\[\]*?:/\\]/g, "").slice(0, 31) || tr("Sheet{0}", idx + 1);
+      history.set((prev) => {
+        const taken = new Set(prev.filter((_, i) => i !== idx).map((s) => s.name.toLowerCase()));
+        let n = 2;
+        const base = clean;
+        while (taken.has(clean.toLowerCase())) clean = `${base} (${n++})`;
+        const oldName = prev[idx].name;
+        if (oldName === clean) return prev;
+        const quote = (n2: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n2) ? n2 : `'${n2.replace(/'/g, "''")}'`);
+        return prev.map((s, i) => {
+          const cells: SheetData["cells"] = {};
+          for (const [k, c] of Object.entries(s.cells)) {
+            if (c.raw.startsWith("=") && c.raw.includes("!")) {
+              // referensi lintas-sheet ke nama lama diganti ke nama baru
+              const raw = "=" + rewriteRefs(c.raw.slice(1), (m) => m).replace(new RegExp(`(?:'${oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/'/g, "''")}'|${oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})!`, "gi"), `${quote(clean)}!`);
+              cells[k] = { ...c, raw };
+            } else cells[k] = c;
+          }
+          return i === idx ? { ...s, name: clean, cells } : { ...s, cells };
+        });
+      });
     },
     [history]
   );
@@ -272,33 +495,34 @@ export const SheetStudio: React.FC = () => {
   // ─── CSV / XLSX import ───────────────────────────────────────────────
   const importCsv = useCallback(
     async (file: File) => {
-      let rows: string[][];
       try {
         if (/\.xlsx$/i.test(file.name)) {
-          rows = await readXlsxGrid(file);
-        } else {
-          const buf = await fileToArrayBuffer(file);
-          const text = new TextDecoder("utf-8").decode(buf);
-          rows = parseCsv(text);
+          const book = await readXlsxWorkbook(file);
+          history.set(() => book);
+          setActiveIdx(0);
+          setSelection({ anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+          setInfo(tr("File berhasil diimpor: {0} sheet.", book.length));
+          return;
         }
+        const buf = await fileToArrayBuffer(file);
+        const rows = parseCsv(new TextDecoder("utf-8").decode(buf).replace(/^\ufeff/, ""));
+        if (!rows.length) {
+          setInfo(tr("File kosong atau tidak terbaca."));
+          return;
+        }
+        const rowCount = Math.min(5000, Math.max(rows.length + 5, 20));
+        const colCount = Math.min(200, Math.max(...rows.map((r) => r.length), 10));
+        const cells: SheetData["cells"] = {};
+        rows.slice(0, rowCount).forEach((row, r) => {
+          row.slice(0, colCount).forEach((val, c) => {
+            if (val !== "") cells[cellKey({ col: c, row: r })] = { raw: val };
+          });
+        });
+        history.set((prev) => prev.map((s, i) => (i === activeIdx ? { ...s, rowCount, colCount, cells } : s)));
+        setInfo(tr("File berhasil diimpor: {0} baris.", rows.length));
       } catch (err: unknown) {
         setInfo(tr("Gagal membaca file: {0}.", err instanceof Error ? err.message : tr("format tidak dikenali")));
-        return;
       }
-      if (!rows.length) {
-        setInfo(tr("File kosong atau tidak terbaca."));
-        return;
-      }
-      const rowCount = Math.max(rows.length, 20);
-      const colCount = Math.max(...rows.map((r) => r.length), 10);
-      const cells: SheetData["cells"] = {};
-      rows.forEach((row, r) => {
-        row.forEach((val, c) => {
-          if (val !== "") cells[cellKey({ col: c, row: r })] = { raw: val };
-        });
-      });
-      history.set((prev) => prev.map((s, i) => (i === activeIdx ? { ...s, rowCount, colCount, cells } : s)));
-      setInfo(tr("File berhasil diimpor: {0} baris.", rows.length));
     },
     [activeIdx, history]
   );
@@ -313,7 +537,7 @@ export const SheetStudio: React.FC = () => {
   const exportXlsx = useCallback(async () => {
     setIsExporting(true);
     try {
-      const blob = await sheetToXlsxBlob(activeSheet);
+      const blob = await sheetToXlsxBlob(sheets);
       downloadBlob(blob, `${sanitizeFileName(activeSheet.name || "sheet")}.xlsx`);
       showToast(tr("Excel (.xlsx) berhasil diunduh."), "success");
     } catch {
@@ -337,28 +561,69 @@ export const SheetStudio: React.FC = () => {
   }, [activeSheet, showToast]);
 
   // ─── Copy / paste (tab-separated, matches Excel/Sheets clipboard format) ──
-  const copySelection = useCallback(async () => {
-    const { r1, r2, c1, c2 } = normalizeRange(selection);
-    const lines: string[] = [];
-    for (let r = r1; r <= r2; r++) {
-      const row: string[] = [];
-      for (let c = c1; c <= c2; c++) {
-        row.push(formatCellValue(values[cellKey({ col: c, row: r })] ?? null));
+  // Papan klip internal: salinan membawa RUMUS + format; tempel menggeser referensi relatif (seperti Excel).
+  // Memotong (Ctrl+X) memindahkan rumus apa adanya (tanpa menggeser referensi).
+  const clipRef = useRef<{ text: string; origin: CellAddr; cells: ({ raw: string; format?: CellFormat } | null)[][]; cut: boolean } | null>(null);
+
+  const copySelection = useCallback(
+    async (cut = false) => {
+      const { r1, r2, c1, c2 } = normalizeRange(selection);
+      const lines: string[] = [];
+      const cells: ({ raw: string; format?: CellFormat } | null)[][] = [];
+      for (let r = r1; r <= r2; r++) {
+        const row: string[] = [];
+        const crow: ({ raw: string; format?: CellFormat } | null)[] = [];
+        for (let c = c1; c <= c2; c++) {
+          const key = cellKey({ col: c, row: r });
+          row.push(formatCellValue(values[key] ?? null, activeSheet.cells[key]?.format).replace(/[\t\n\r]+/g, " "));
+          const src = activeSheet.cells[key];
+          crow.push(src ? { raw: src.raw, format: src.format } : null);
+        }
+        lines.push(row.join("\t"));
+        cells.push(crow);
       }
-      lines.push(row.join("\t"));
-    }
-    await copyText(lines.join("\n")); // Clipboard API → fallback execCommand
-  }, [selection, values]);
+      const text = lines.join("\n");
+      clipRef.current = { text, origin: { row: r1, col: c1 }, cells, cut };
+      await copyText(text); // Clipboard API → fallback execCommand
+      if (cut) clearSelection();
+    },
+    [selection, values, activeSheet.cells, clearSelection]
+  );
 
   const pasteAtSelection = useCallback(async () => {
     const { text, failure } = await readClipboardText();
-    if (text === null) {
+    const clip = clipRef.current;
+    const norm = (t: string) => t.replace(/\r/g, "").replace(/\n+$/, "");
+    const internal = clip && (text === null || norm(text) === norm(clip.text));
+    if (!internal && text === null) {
       setInfo(failure ? `${failure.title}. ${failure.message}` : tr("Tidak bisa mengakses clipboard. Tempel manual dengan Ctrl+V."));
       return;
     }
-    if (!text) return;
-    const rows = text.replace(/\r/g, "").split("\n").map((r) => r.split("\t"));
     const start = selection.focus;
+    if (internal && clip) {
+      const dRow = start.row - clip.origin.row;
+      const dCol = start.col - clip.origin.col;
+      mutateActiveSheet((sheet: SheetData) => {
+        const nextCells = { ...sheet.cells };
+        let maxRow = sheet.rowCount;
+        let maxCol = sheet.colCount;
+        clip.cells.forEach((row, ri) => {
+          row.forEach((src, ci) => {
+            const addr = { row: start.row + ri, col: start.col + ci };
+            maxRow = Math.max(maxRow, addr.row + 1);
+            maxCol = Math.max(maxCol, addr.col + 1);
+            const key = cellKey(addr);
+            if (!src) delete nextCells[key];
+            else nextCells[key] = { raw: clip.cut ? src.raw : shiftFormula(src.raw, dRow, dCol), format: src.format };
+          });
+        });
+        return { ...sheet, cells: nextCells, rowCount: maxRow, colCount: maxCol };
+      });
+      if (clip.cut) clipRef.current = null;
+      return;
+    }
+    if (!text) return;
+    const rows = norm(text).split("\n").map((r) => r.split("\t"));
     mutateActiveSheet((sheet: SheetData) => {
       const nextCells = { ...sheet.cells };
       let maxRow = sheet.rowCount;
@@ -378,7 +643,7 @@ export const SheetStudio: React.FC = () => {
           }
         });
       });
-      return { ...sheet, cells: nextCells, rowCount: maxRow, colCount: maxCol };
+      return { ...sheet, cells: nextCells, rowCount: Math.min(maxRow, 5000), colCount: Math.min(maxCol, 200) };
     });
   }, [selection, mutateActiveSheet]);
 
@@ -419,7 +684,43 @@ export const SheetStudio: React.FC = () => {
       }
       if (meta && e.key.toLowerCase() === "c") {
         e.preventDefault();
-        void copySelection();
+        void copySelection(false);
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "x") {
+        e.preventDefault();
+        void copySelection(true);
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        fill("down");
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        fill("right");
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSelection({ anchor: { row: 0, col: 0 }, focus: { row: activeSheet.rowCount - 1, col: activeSheet.colCount - 1 } });
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        applyFormat({ italic: !activeFormat.italic });
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "u") {
+        e.preventDefault();
+        applyFormat({ underline: !activeFormat.underline });
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+        setTimeout(() => findInputRef.current?.focus(), 0);
         return;
       }
       if (meta && e.key.toLowerCase() === "v") {
@@ -433,10 +734,25 @@ export const SheetStudio: React.FC = () => {
         return;
       }
 
+      const hasVal = (r: number, c: number) => (activeSheet.cells[cellKey({ row: r, col: c })]?.raw ?? "") !== "";
       const move = (dr: number, dc: number, extend: boolean) => {
         e.preventDefault();
         setSelection((prev) => {
-          const nextFocus = clampAddr({ row: prev.focus.row + dr, col: prev.focus.col + dc }, activeSheet);
+          let target = { row: prev.focus.row + dr, col: prev.focus.col + dc };
+          if (meta) {
+            // Ctrl+Panah: lompat ke tepi blok data (seperti Excel)
+            let { row, col } = prev.focus;
+            const inside = hasVal(row, col) && hasVal(clampAddr({ row: row + dr, col: col + dc }, activeSheet).row, clampAddr({ row: row + dr, col: col + dc }, activeSheet).col);
+            for (let guard = 0; guard < 100000; guard++) {
+              const nx = clampAddr({ row: row + dr, col: col + dc }, activeSheet);
+              if (nx.row === row && nx.col === col) break;
+              const nv = hasVal(nx.row, nx.col);
+              if (inside) { if (!nv) break; row = nx.row; col = nx.col; }
+              else { row = nx.row; col = nx.col; if (nv) break; }
+            }
+            target = { row, col };
+          }
+          const nextFocus = clampAddr(target, activeSheet);
           return { anchor: extend ? prev.anchor : nextFocus, focus: nextFocus };
         });
       };
@@ -457,6 +773,24 @@ export const SheetStudio: React.FC = () => {
         case "Tab":
           move(0, e.shiftKey ? -1 : 1, false);
           return;
+        case "Home": {
+          e.preventDefault();
+          const f = { row: meta ? 0 : activeAddr.row, col: 0 };
+          setSelection((p) => ({ anchor: e.shiftKey ? p.anchor : f, focus: f }));
+          return;
+        }
+        case "End": {
+          e.preventDefault();
+          const f = { row: meta ? activeSheet.rowCount - 1 : activeAddr.row, col: activeSheet.colCount - 1 };
+          setSelection((p) => ({ anchor: e.shiftKey ? p.anchor : f, focus: f }));
+          return;
+        }
+        case "PageDown":
+          move(15, 0, e.shiftKey);
+          return;
+        case "PageUp":
+          move(-15, 0, e.shiftKey);
+          return;
         case "Enter":
           e.preventDefault();
           beginEdit(activeAddr);
@@ -472,17 +806,33 @@ export const SheetStudio: React.FC = () => {
           return;
         default:
           if (e.key.length === 1 && !meta && !e.altKey) {
+            // preventDefault: fokus berpindah ke <input> sebelum karakter dimasukkan browser → tanpa ini karakter pertama tergandakan.
+            e.preventDefault();
             beginEdit(activeAddr, "");
             setEditValue(e.key);
           }
       }
     },
-    [editingCell, editValue, activeSheet, activeAddr, activeFormat, commitEdit, beginEdit, clearSelection, applyFormat, history, copySelection, pasteAtSelection]
+    [editingCell, editValue, activeSheet, activeAddr, activeFormat, commitEdit, beginEdit, clearSelection, applyFormat, history, copySelection, pasteAtSelection, fill]
   );
 
   // ─── Render ──────────────────────────────────────────────────────────
   const colHeaders = useMemo(() => Array.from({ length: activeSheet.colCount }, (_, i) => i), [activeSheet.colCount]);
   const rowIndices = useMemo(() => Array.from({ length: activeSheet.rowCount }, (_, i) => i), [activeSheet.rowCount]);
+
+  const selStats = useMemo(() => {
+    const { r1, r2, c1, c2 } = normalizeRange(selection);
+    const cells = (r2 - r1 + 1) * (c2 - c1 + 1);
+    if (cells < 2 || cells > 200000) return null;
+    let count = 0, sum = 0, min = Infinity, max = -Infinity;
+    for (const [k, v] of Object.entries(values)) {
+      if (typeof v !== "number") continue;
+      const a = parseCellAddr(k);
+      if (!a || a.row < r1 || a.row > r2 || a.col < c1 || a.col > c2) continue;
+      count++; sum += v; min = Math.min(min, v); max = Math.max(max, v);
+    }
+    return { cells, count, sum, avg: count ? sum / count : 0, min: count ? min : 0, max: count ? max : 0 };
+  }, [selection, values]);
 
   const activeRawText = editingCell ? editValue : activeCellData?.raw ?? "";
 
@@ -506,7 +856,28 @@ export const SheetStudio: React.FC = () => {
         onExportCsv={exportCsv}
         onExportXlsx={exportXlsx}
         onExportPdf={exportPdf}
+        onSort={sortSelection}
+        onFill={fill}
+        onBorders={applyBorders}
+        onToggleFreezeRow={() => mutateActiveSheet((sh: SheetData) => ({ ...sh, frozenRow: !sh.frozenRow }))}
+        onToggleFreezeCol={() => mutateActiveSheet((sh: SheetData) => ({ ...sh, frozenCol: !sh.frozenCol }))}
+        frozenRow={!!activeSheet.frozenRow}
+        frozenCol={!!activeSheet.frozenCol}
+        onFind={() => { setFindOpen(true); setTimeout(() => findInputRef.current?.focus(), 0); }}
       />
+
+      {findOpen && (
+        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm" role="search" aria-label={tr("Cari & ganti")}>
+          <SearchIcon className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+          <input ref={findInputRef} value={findText} onChange={(e) => setFindText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); } if (e.key === "Escape") { setFindOpen(false); gridWrapRef.current?.focus(); } }} placeholder={tr("Cari…")} aria-label={tr("Cari")} className="flex-1 min-w-[8rem] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm" />
+          <input value={replaceText} onChange={(e) => setReplaceText(e.target.value)} placeholder={tr("Ganti dengan…")} aria-label={tr("Ganti dengan")} className="flex-1 min-w-[8rem] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm" />
+          <button type="button" aria-label={tr("Kecocokan sebelumnya")} onClick={() => findStep(-1)} className="h-8 w-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"><ChevronUp className="w-4 h-4" /></button>
+          <button type="button" aria-label={tr("Kecocokan berikutnya")} onClick={() => findStep(1)} className="h-8 w-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"><ChevronDown className="w-4 h-4" /></button>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300"><input type="checkbox" checked={findCase} onChange={(e) => setFindCase(e.target.checked)} className="accent-indigo-600" />{tr("Huruf besar/kecil")}</label>
+          <button type="button" onClick={replaceAll} disabled={!findText} className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40">{tr("Ganti semua")}</button>
+          <button type="button" aria-label={tr("Tutup")} onClick={() => setFindOpen(false)} className="h-8 w-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"><X className="w-4 h-4" /></button>
+        </div>
+      )}
 
       {/* Formula bar */}
       <div className="flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm">
@@ -574,16 +945,30 @@ export const SheetStudio: React.FC = () => {
           <thead>
             <tr>
               <th
-                className="sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                scope="col"
+                aria-label={tr("Pilih semua")}
+                onClick={() => setSelection({ anchor: { row: 0, col: 0 }, focus: { row: activeSheet.rowCount - 1, col: activeSheet.colCount - 1 } })}
+                className="sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer"
                 style={{ width: ROW_HEADER_WIDTH, height: ROW_HEIGHT, minWidth: ROW_HEADER_WIDTH }}
               />
               {colHeaders.map((c) => (
                 <th
                   key={c}
-                  className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-400"
-                  style={{ width: activeSheet.colWidths?.[c] ?? DEFAULT_COL_WIDTH, minWidth: 40, height: ROW_HEIGHT }}
+                  scope="col"
+                  onClick={() => setSelection({ anchor: { row: 0, col: c }, focus: { row: activeSheet.rowCount - 1, col: c } })}
+                  className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-400 cursor-pointer relative"
+                  style={{ width: colWidthOf(c), minWidth: 40, height: ROW_HEIGHT }}
                 >
                   {colIndexToLabel(c)}
+                  <span
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={tr("Ubah lebar kolom {0}", colIndexToLabel(c))}
+                    onMouseDown={(e) => startResize(e, c)}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => { e.stopPropagation(); mutateActiveSheet((sh: SheetData) => { const w = { ...sh.colWidths }; delete w[c]; return { ...sh, colWidths: w }; }); }}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-indigo-400/60"
+                  />
                 </th>
               ))}
             </tr>
@@ -591,13 +976,14 @@ export const SheetStudio: React.FC = () => {
           <tbody>
             {rowIndices.map((r) => (
               <tr key={r}>
-                <td
-                  className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-400 text-center"
-                  style={{ width: ROW_HEADER_WIDTH, height: ROW_HEIGHT }}
+                <th
+                  scope="row"
+                  className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-400 text-center cursor-pointer"
+                  style={{ width: ROW_HEADER_WIDTH, height: ROW_HEIGHT, top: r === 0 && activeSheet.frozenRow ? ROW_HEIGHT : undefined, zIndex: r === 0 && activeSheet.frozenRow ? 25 : undefined, position: "sticky" }}
                   onClick={() => setSelection({ anchor: { row: r, col: 0 }, focus: { row: r, col: activeSheet.colCount - 1 } })}
                 >
                   {r + 1}
-                </td>
+                </th>
                 {colHeaders.map((c) => {
                   const addr = { row: r, col: c };
                   const key = cellKey(addr);
@@ -608,6 +994,9 @@ export const SheetStudio: React.FC = () => {
                   const isEditing = editingCell && editingCell.row === r && editingCell.col === c;
                   const fmt = cellData?.format;
                   const err = isErrorValue(val);
+                  const fr = !!activeSheet.frozenRow && r === 0;
+                  const fc = !!activeSheet.frozenCol && c === 0;
+                  const frozenHere = fr || fc;
                   return (
                     <td
                       key={c}
@@ -626,9 +1015,14 @@ export const SheetStudio: React.FC = () => {
                         isActive && "outline outline-2 outline-indigo-500 z-[1]"
                       )}
                       style={{
-                        width: activeSheet.colWidths?.[c] ?? DEFAULT_COL_WIDTH,
+                        width: colWidthOf(c),
                         height: ROW_HEIGHT,
-                        backgroundColor: !inSel ? fmt?.bg : undefined,
+                        backgroundColor: !inSel ? fmt?.bg ?? (frozenHere ? "var(--gp-sheet-bg, #fff)" : undefined) : undefined,
+                        ...(frozenHere ? { position: "sticky" as const, top: fr ? ROW_HEIGHT : undefined, left: fc ? ROW_HEADER_WIDTH : undefined, zIndex: fr && fc ? 24 : fr ? 22 : 8 } : {}),
+                        ...(fmt?.borders?.t ? { borderTop: "1.5px solid #334155" } : {}),
+                        ...(fmt?.borders?.b ? { borderBottom: "1.5px solid #334155" } : {}),
+                        ...(fmt?.borders?.l ? { borderLeft: "1.5px solid #334155" } : {}),
+                        ...(fmt?.borders?.r ? { borderRight: "1.5px solid #334155" } : {}),
                       }}
                     >
                       {isEditing ? (
@@ -669,6 +1063,22 @@ export const SheetStudio: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {/* Bilah status: ringkasan sel terpilih */}
+      {selStats && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300" role="status" aria-live="polite">
+          <span>{tr("Sel terpilih")}: {selStats.cells}</span>
+          <span>{tr("Hitung")}: {selStats.count}</span>
+          {selStats.count > 0 && (
+            <>
+              <span>{tr("Jumlah")}: {selStats.sum.toLocaleString(LOCALE, { maximumFractionDigits: 6 })}</span>
+              <span>{tr("Rata-rata")}: {selStats.avg.toLocaleString(LOCALE, { maximumFractionDigits: 6 })}</span>
+              <span>{tr("Min")}: {selStats.min.toLocaleString(LOCALE, { maximumFractionDigits: 6 })}</span>
+              <span>{tr("Maks")}: {selStats.max.toLocaleString(LOCALE, { maximumFractionDigits: 6 })}</span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Sheet tabs */}
       <div className="flex items-center gap-1.5 flex-wrap">

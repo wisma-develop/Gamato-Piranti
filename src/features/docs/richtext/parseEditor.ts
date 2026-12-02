@@ -15,14 +15,47 @@ export interface RunModel {
   color?: string; // hex, e.g. "#0f172a"
   highlight?: string; // hex background color
   fontSizePx?: number;
+  /** nama font CSS pertama, mis. "Georgia" / "Times New Roman" */
+  fontFamily?: string;
   sub?: boolean;
   sup?: boolean;
   link?: string;
 }
 
+export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
+
 export type BlockModel =
-  | { kind: "text"; listType?: "bullet" | "number"; align: Align; runs: RunModel[]; lineHeight?: number; spaceAfterPx?: number }
+  | {
+      kind: "text";
+      listType?: "bullet" | "number";
+      /** kedalaman daftar bersarang (0 = tingkat pertama) */
+      listLevel?: number;
+      align: Align;
+      runs: RunModel[];
+      lineHeight?: number;
+      spaceAfterPx?: number;
+      heading?: HeadingLevel;
+      quote?: boolean;
+      /** indentasi kiri (px CSS) */
+      indentPx?: number;
+    }
   | { kind: "image"; dataUrl: string; width: number; height: number; align?: ImageAlign };
+
+export interface TableCellModel {
+  blocks: BlockModel[];
+  header?: boolean;
+  bg?: string;
+  colSpan?: number;
+  rowSpan?: number;
+}
+export interface TableBlockModel {
+  kind: "table";
+  rows: TableCellModel[][];
+  /** pecahan lebar kolom (jumlah = 1) bila diketahui */
+  colWidths?: number[];
+}
+/** Superset dari BlockModel — dipakai Doc Studio (tabel, garis pemisah, pemisah halaman). */
+export type DocBlock = BlockModel | TableBlockModel | { kind: "hr" } | { kind: "pagebreak" };
 
 function rgbStringToHex(input: string): string | undefined {
   const m = input.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
@@ -123,6 +156,7 @@ interface StyleCtx {
   sub?: boolean;
   sup?: boolean;
   link?: string;
+  fontFamily?: string;
 }
 
 function parseInline(
@@ -193,29 +227,129 @@ function parseInline(
     if (tag === "FONT") {
       const c = el.getAttribute("color");
       if (c) next.color = c;
+      const face = el.getAttribute("face");
+      if (face) next.fontFamily = firstFontFamily(face);
     }
+    if (el.style?.fontFamily) next.fontFamily = firstFontFamily(el.style.fontFamily);
 
     parseInline(el, next, runs, images);
   });
 }
 
-function pushTextBlock(blocks: BlockModel[], el: HTMLElement, listType?: "bullet" | "number") {
+const BLOCK_TAGS = new Set(["P", "DIV", "UL", "OL", "LI", "TABLE", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "HR", "PRE", "SECTION", "ARTICLE", "HEADER", "FOOTER", "FIGURE"]);
+
+export function firstFontFamily(css: string): string | undefined {
+  const first = css.split(",")[0]?.trim().replace(/^['"]|['"]$/g, "");
+  if (!first) return undefined;
+  const g = first.toLowerCase();
+  if (g === "serif" || g === "sans-serif" || g === "monospace" || g === "system-ui" || g === "inherit") return undefined;
+  return first;
+}
+
+function getIndentPx(el: HTMLElement): number | undefined {
+  const raw = el.style?.marginLeft || el.style?.paddingLeft;
+  if (!raw || !raw.endsWith("px")) return undefined;
+  const n = parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
+
+type ImgInfo = { dataUrl: string; width: number; height: number; align?: ImageAlign };
+
+function makeTextBlock(el: HTMLElement, extra: Partial<Extract<BlockModel, { kind: "text" }>> = {}, inheritCtx: StyleCtx = {}): { block: BlockModel | null; images: ImgInfo[] } {
   const runs: RunModel[] = [];
-  const images: { dataUrl: string; width: number; height: number; align?: ImageAlign }[] = [];
-  parseInline(el, {}, runs, images);
-  const align = getAlign(el);
-  const spacing = getSpacing(el);
-  const hasText = runs.some((r) => r.text.replace(/\n/g, "").trim() !== "");
-  if (hasText || runs.length === 0) {
-    blocks.push({ kind: "text", listType, align, runs: runs.length ? runs : [{ text: "" }], ...spacing });
+  const images: ImgInfo[] = [];
+  // Elemen blok itu sendiri bisa membawa gaya (font, warna) — dibaca lewat parseInline pada pembungkus semu.
+  const ctx: StyleCtx = { ...inheritCtx };
+  if (el.style?.fontFamily) ctx.fontFamily = firstFontFamily(el.style.fontFamily);
+  if (el.style?.color) {
+    const hex = rgbStringToHex(el.style.color);
+    if (hex) ctx.color = hex;
   }
+  parseInline(el, ctx, runs, images);
+  const hasText = runs.some((r) => r.text.replace(/\n/g, "").trim() !== "");
+  const spacing = getSpacing(el);
+  const indentPx = getIndentPx(el);
+  const base = { kind: "text" as const, align: getAlign(el), ...spacing, ...(indentPx ? { indentPx } : {}), ...extra };
+  // Paragraf kosong (<p><br></p>) tetap menjadi baris kosong — tetapi bukan bila hanya membungkus gambar.
+  if (hasText) return { block: { ...base, runs }, images };
+  if (!images.length) return { block: { ...base, runs: [{ text: "" }] }, images };
+  return { block: null, images };
+}
+
+function pushTextBlock(blocks: BlockModel[], el: HTMLElement, extra: Partial<Extract<BlockModel, { kind: "text" }>> = {}) {
+  const { block, images } = makeTextBlock(el, extra);
+  if (block) blocks.push(block);
   images.forEach((img) => blocks.push({ kind: "image", ...img }));
 }
 
-export function parseEditor(root: HTMLElement): BlockModel[] {
-  const blocks: BlockModel[] = [];
+function pushList(blocks: BlockModel[], list: HTMLElement, level: number) {
+  const listType = list.tagName === "UL" ? "bullet" : "number";
+  Array.from(list.children).forEach((li) => {
+    if (li.tagName !== "LI") {
+      if (li.tagName === "UL" || li.tagName === "OL") pushList(blocks, li as HTMLElement, level + 1);
+      return;
+    }
+    // Isi item tanpa daftar bersarang; daftar bersarang diproses sendiri sebagai tingkat lebih dalam.
+    const clone = li.cloneNode(true) as HTMLElement;
+    const nested: HTMLElement[] = [];
+    Array.from(li.children).forEach((c) => {
+      if (c.tagName === "UL" || c.tagName === "OL") nested.push(c as HTMLElement);
+    });
+    Array.from(clone.children).forEach((c) => {
+      if (c.tagName === "UL" || c.tagName === "OL") c.remove();
+    });
+    // Chrome membungkus teks item dalam <p>/<div> pada kasus tertentu: aturannya tetap satu blok per item.
+    const { block, images } = makeTextBlock(clone, { listType, listLevel: level });
+    if (block) blocks.push(block);
+    images.forEach((img) => blocks.push({ kind: "image", ...img }));
+    nested.forEach((n) => pushList(blocks, n, level + 1));
+  });
+}
 
-  Array.from(root.childNodes).forEach((node) => {
+function cellBlocks(cell: HTMLElement): BlockModel[] {
+  const out: BlockModel[] = [];
+  walkBlocks(cell, out as DocBlock[], true);
+  const only = out.filter((b): b is BlockModel => b.kind === "text" || b.kind === "image");
+  return only.length ? only : [{ kind: "text", align: "left", runs: [{ text: "" }] }];
+}
+
+function parseTable(table: HTMLElement): TableBlockModel | null {
+  const trs = Array.from(table.querySelectorAll("tr")).filter((tr) => tr.closest("table") === table);
+  if (!trs.length) return null;
+  const rows: TableCellModel[][] = [];
+  let firstRowCells: HTMLElement[] = [];
+  trs.forEach((tr, ri) => {
+    const cells: TableCellModel[] = [];
+    const cellEls = Array.from(tr.children).filter((c) => c.tagName === "TD" || c.tagName === "TH") as HTMLElement[];
+    if (ri === 0) firstRowCells = cellEls;
+    cellEls.forEach((c) => {
+      const bgRaw = c.style?.backgroundColor;
+      const bg = bgRaw && bgRaw !== "transparent" ? rgbStringToHex(bgRaw) : undefined;
+      const colSpan = parseInt(c.getAttribute("colspan") || "1", 10);
+      const rowSpan = parseInt(c.getAttribute("rowspan") || "1", 10);
+      cells.push({
+        blocks: cellBlocks(c),
+        header: c.tagName === "TH" || undefined,
+        bg,
+        ...(colSpan > 1 ? { colSpan } : {}),
+        ...(rowSpan > 1 ? { rowSpan } : {}),
+      });
+    });
+    if (cells.length) rows.push(cells);
+  });
+  if (!rows.length) return null;
+  // Lebar kolom dari tata letak nyata (hanya bila baris pertama tanpa colspan).
+  let colWidths: number[] | undefined;
+  if (firstRowCells.length && firstRowCells.every((c) => !c.getAttribute("colspan") || c.getAttribute("colspan") === "1")) {
+    const ws = firstRowCells.map((c) => c.getBoundingClientRect().width);
+    const total = ws.reduce((a, b) => a + b, 0);
+    if (total > 0 && ws.every((w) => w > 0)) colWidths = ws.map((w) => w / total);
+  }
+  return { kind: "table", rows, colWidths };
+}
+
+function walkBlocks(parent: HTMLElement, blocks: DocBlock[], inCell = false) {
+  Array.from(parent.childNodes).forEach((node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const text = node.textContent || "";
       if (text.trim()) blocks.push({ kind: "text", align: "left", runs: [{ text }] });
@@ -225,11 +359,22 @@ export function parseEditor(root: HTMLElement): BlockModel[] {
     const el = node as HTMLElement;
     const tag = el.tagName;
 
+    if (el.hasAttribute("data-pagebreak")) {
+      blocks.push({ kind: "pagebreak" });
+      return;
+    }
     if (tag === "UL" || tag === "OL") {
-      const listType = tag === "UL" ? "bullet" : "number";
-      Array.from(el.children).forEach((li) => {
-        if (li.tagName === "LI") pushTextBlock(blocks, li as HTMLElement, listType);
-      });
+      pushList(blocks as BlockModel[], el, 0);
+      return;
+    }
+    if (tag === "TABLE") {
+      if (inCell) return; // tabel bersarang tidak didukung — dilewati agar tidak merusak ekspor
+      const t = parseTable(el);
+      if (t) blocks.push(t);
+      return;
+    }
+    if (tag === "HR") {
+      blocks.push({ kind: "hr" });
       return;
     }
     if (tag === "IMG") {
@@ -242,11 +387,58 @@ export function parseEditor(root: HTMLElement): BlockModel[] {
       blocks.push({ kind: "text", align: "left", runs: [{ text: "" }] });
       return;
     }
-    // P, DIV, or any other block-level wrapper the browser produced
-    pushTextBlock(blocks, el);
+    if (/^H[1-6]$/.test(tag)) {
+      pushTextBlock(blocks as BlockModel[], el, { heading: parseInt(tag[1], 10) as HeadingLevel });
+      return;
+    }
+    if (tag === "BLOCKQUOTE") {
+      // Isi blockquote boleh berisi blok anak (P) atau teks langsung.
+      const hasBlockChild = Array.from(el.children).some((c) => BLOCK_TAGS.has(c.tagName));
+      const indentPx = getIndentPx(el);
+      if (hasBlockChild) {
+        const inner: DocBlock[] = [];
+        walkBlocks(el, inner, inCell);
+        inner.forEach((b) => {
+          if (b.kind === "text") blocks.push({ ...b, quote: true, indentPx: indentPx ?? b.indentPx });
+          else blocks.push(b);
+        });
+      } else {
+        pushTextBlock(blocks as BlockModel[], el, { quote: true });
+      }
+      return;
+    }
+    // DIV/SECTION dsb. yang membungkus blok lain → telusuri isinya
+    if (tag !== "P" && Array.from(el.children).some((c) => BLOCK_TAGS.has(c.tagName))) {
+      walkBlocks(el, blocks, inCell);
+      return;
+    }
+    pushTextBlock(blocks as BlockModel[], el);
   });
+}
 
+/** Parser lengkap Doc Studio: heading, daftar bersarang, tabel, kutipan, garis, pemisah halaman, gambar. */
+export function parseEditorDoc(root: HTMLElement): DocBlock[] {
+  const blocks: DocBlock[] = [];
+  walkBlocks(root, blocks);
   return blocks.length ? blocks : [{ kind: "text", align: "left", runs: [{ text: "" }] }];
+}
+
+/**
+ * Versi lama (hanya paragraf + gambar) — dipertahankan untuk konsumen lain (Universal Converter, dsb.).
+ * Tabel diratakan menjadi baris teks "sel | sel" agar isinya tidak hilang.
+ */
+export function parseEditor(root: HTMLElement): BlockModel[] {
+  const out: BlockModel[] = [];
+  for (const b of parseEditorDoc(root)) {
+    if (b.kind === "text" || b.kind === "image") out.push(b);
+    else if (b.kind === "table") {
+      b.rows.forEach((row) => {
+        const text = row.map((c) => c.blocks.map((x) => (x.kind === "text" ? x.runs.map((r) => r.text).join("") : "")).join(" ")).join(" | ");
+        out.push({ kind: "text", align: "left", runs: [{ text }] });
+      });
+    }
+  }
+  return out.length ? out : [{ kind: "text", align: "left", runs: [{ text: "" }] }];
 }
 
 /** Flattens a parsed block model back into plain text (used by readers/exports that don't need formatting). */

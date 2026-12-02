@@ -27,7 +27,7 @@ export async function deckToPdfBlob(deck: Deck): Promise<Blob> {
   }
 
   await stampGamatoBranding(pdfDoc);
-  return new Blob([await pdfDoc.save()], { type: "application/pdf" });
+  return new Blob([new Uint8Array(await pdfDoc.save())], { type: "application/pdf" });
 }
 
 export async function deckToImagesZipBlob(deck: Deck): Promise<Blob> {

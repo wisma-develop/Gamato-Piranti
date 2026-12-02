@@ -24,6 +24,9 @@ export interface TextElement extends ElementBase {
   fontSize: number;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
+  /** nama font (Arial, Georgia, …); kosong = Arial */
+  fontFamily?: string;
   align?: TextAlign;
   color: string;
 }
@@ -47,6 +50,8 @@ export interface Slide {
   id: string;
   background: string;
   elements: SlideElement[];
+  /** catatan pembicara (ikut ke .pptx) */
+  notes?: string;
 }
 
 export interface Deck {
@@ -104,6 +109,13 @@ export function createEmptyDeck(): Deck {
 }
 
 // ─── Canvas rendering (shared by live thumbnail preview + export) ────────
+
+export const FONT_FAMILIES = ["Arial", "Georgia", "Times New Roman", "Verdana", "Trebuchet MS", "Courier New"] as const;
+export function fontStack(family?: string): string {
+  const f = family && (FONT_FAMILIES as readonly string[]).includes(family) ? family : "Arial";
+  const generic = f === "Georgia" || f === "Times New Roman" ? "serif" : f === "Courier New" ? "monospace" : "sans-serif";
+  return `"${f}", ${generic}`;
+}
 
 function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const paragraphs = text.split("\n");
@@ -173,7 +185,7 @@ export function drawSlideOnCanvas(ctx: CanvasRenderingContext2D, slide: Slide, i
       ctx.fillStyle = el.color;
       const weight = el.bold ? "bold" : "normal";
       const style = el.italic ? "italic" : "normal";
-      ctx.font = `${style} ${weight} ${el.fontSize}px Arial, sans-serif`;
+      ctx.font = `${style} ${weight} ${el.fontSize}px ${fontStack(el.fontFamily)}`;
       ctx.textBaseline = "top";
       const lineHeight = el.fontSize * 1.3;
       const lines = wrapCanvasText(ctx, el.text, el.width);
@@ -182,7 +194,14 @@ export function drawSlideOnCanvas(ctx: CanvasRenderingContext2D, slide: Slide, i
       const drawX = align === "center" ? el.x + el.width / 2 : align === "right" ? el.x + el.width : el.x;
       lines.forEach((line, i) => {
         const ly = el.y + i * lineHeight;
-        if (ly + lineHeight <= el.y + el.height + lineHeight) ctx.fillText(line, drawX, ly);
+        if (ly + lineHeight <= el.y + el.height + lineHeight) {
+          ctx.fillText(line, drawX, ly);
+          if (el.underline && line) {
+            const w = ctx.measureText(line).width;
+            const ux = align === "center" ? drawX - w / 2 : align === "right" ? drawX - w : drawX;
+            ctx.fillRect(ux, ly + el.fontSize * 1.05, w, Math.max(1, el.fontSize / 16));
+          }
+        }
       });
       ctx.restore();
     }
@@ -223,4 +242,41 @@ export async function renderSlideToCanvas(slide: Slide, imageCache: Map<string, 
   ctx.scale(scale, scale);
   drawSlideOnCanvas(ctx, slide, imageCache);
   return canvas;
+}
+
+// ─── Layout & tema ──────────────────────────────────────────────────────────
+export type LayoutKind = "title" | "titleContent" | "twoColumn" | "section" | "blank";
+
+export function applyLayout(slide: Slide, kind: LayoutKind): Slide {
+  const txt = (x: number, y: number, w: number, h: number, text: string, size: number, o: Partial<TextElement> = {}): TextElement => ({ id: newId("el"), kind: "text", x, y, width: w, height: h, text, fontSize: size, color: "#0f172a", ...o });
+  const keep = slide.elements.filter((e) => e.kind !== "text" || e.text.trim() !== "" ? true : false);
+  // elemen non-teks (gambar/bentuk) dipertahankan; teks lama diganti placeholder baru bila slide hanya berisi teks bawaan
+  const base = kind === "blank" ? keep : keep.filter((e) => e.kind !== "text");
+  let els: SlideElement[] = [];
+  if (kind === "title") els = [txt(80, 190, 800, 100, tr("Judul Presentasi"), 44, { bold: true, align: "center" }), txt(120, 300, 720, 60, tr("Subjudul atau nama penulis"), 22, { align: "center", color: "#475569" })];
+  else if (kind === "titleContent") els = [txt(60, 40, 840, 70, tr("Judul Slide"), 36, { bold: true }), txt(60, 140, 840, 340, "• " + tr("Poin pertama") + "\n• " + tr("Poin kedua") + "\n• " + tr("Poin ketiga"), 24, { color: "#334155" })];
+  else if (kind === "twoColumn") els = [txt(60, 40, 840, 70, tr("Judul Slide"), 36, { bold: true }), txt(60, 140, 400, 340, "• " + tr("Kolom kiri"), 22, { color: "#334155" }), txt(500, 140, 400, 340, "• " + tr("Kolom kanan"), 22, { color: "#334155" })];
+  else if (kind === "section") els = [txt(80, 210, 800, 90, tr("Judul Bagian"), 48, { bold: true }), txt(80, 310, 800, 50, tr("Keterangan singkat"), 22, { color: "#64748b" })];
+  return { ...slide, elements: kind === "blank" ? base : [...base, ...els] };
+}
+
+export interface DeckTheme { id: string; label: string; bg: string; title: string; body: string }
+export const DECK_THEMES: DeckTheme[] = [
+  { id: "light", label: "Terang", bg: "#ffffff", title: "#0f172a", body: "#475569" },
+  { id: "dark", label: "Gelap", bg: "#0f172a", title: "#f8fafc", body: "#cbd5e1" },
+  { id: "ocean", label: "Biru Laut", bg: "#e0f2fe", title: "#0c4a6e", body: "#0369a1" },
+  { id: "forest", label: "Hijau", bg: "#ecfdf5", title: "#064e3b", body: "#047857" },
+  { id: "sand", label: "Krem", bg: "#fef7e6", title: "#78350f", body: "#92400e" },
+];
+
+/** Menerapkan tema ke seluruh slide: latar + warna teks (teks berukuran ≥32 dianggap judul). */
+export function applyThemeToDeck(deck: Deck, theme: DeckTheme): Deck {
+  return {
+    ...deck,
+    slides: deck.slides.map((s) => ({
+      ...s,
+      background: theme.bg,
+      elements: s.elements.map((e) => (e.kind === "text" ? { ...e, color: e.fontSize >= 32 ? theme.title : theme.body } : e)),
+    })),
+  };
 }

@@ -1,3 +1,4 @@
+import { FONT_FAMILIES, DECK_THEMES, type LayoutKind } from "./slideModel";
 import React from "react";
 import {
   Type, Square, Circle, Minus, ImagePlus, Bold, Italic,
@@ -5,6 +6,7 @@ import {
   BringToFront, SendToBack, Play, Download, Upload, ChevronDown,
 } from "lucide-react";
 import { cn } from "@/utils/cn";
+import { GamatoSelect } from "@/components/ui/GamatoSelect";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
 import { GamatoTooltip } from "@/components/ui/GamatoTooltip";
 import type { SlideElement, TextAlign } from "./slideModel";
@@ -49,7 +51,12 @@ export const SlideToolbar: React.FC<{
   onDeleteSelected: () => void;
   onBringToFront: () => void;
   onSendToBack: () => void;
-  onUpdateText: (patch: Partial<{ bold: boolean; italic: boolean; align: TextAlign; color: string; fontSize: number }>) => void;
+  onUpdateText: (patch: Partial<{ bold: boolean; italic: boolean; underline: boolean; fontFamily: string; align: TextAlign; color: string; fontSize: number }>) => void;
+  onApplyLayout: (kind: LayoutKind) => void;
+  onApplyTheme: (id: string) => void;
+  onAlign: (mode: "left" | "centerH" | "right" | "top" | "centerV" | "bottom") => void;
+  onDuplicateElement: () => void;
+  onExportPptx: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -69,6 +76,11 @@ export const SlideToolbar: React.FC<{
   onBringToFront,
   onSendToBack,
   onUpdateText,
+  onApplyLayout,
+  onApplyTheme,
+  onAlign,
+  onDuplicateElement,
+  onExportPptx,
   canUndo,
   canRedo,
   onUndo,
@@ -128,6 +140,18 @@ export const SlideToolbar: React.FC<{
         <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 hidden sm:inline">{tr("Latar")}</span>
         <GamatoColorPicker compact label={tr("Warna latar slide")} value={background} onChange={onSetBackground} />
       </div>
+      <GamatoSelect compact aria-label={tr("Layout slide")} value="" onChange={(e) => onApplyLayout(e.target.value as LayoutKind)} wrapperClassName="w-28">
+        <option value="" disabled>{tr("Layout")}</option>
+        <option value="title">{tr("Judul")}</option>
+        <option value="titleContent">{tr("Judul + Isi")}</option>
+        <option value="twoColumn">{tr("Dua Kolom")}</option>
+        <option value="section">{tr("Judul Bagian")}</option>
+        <option value="blank">{tr("Kosong")}</option>
+      </GamatoSelect>
+      <GamatoSelect compact aria-label={tr("Tema deck")} value="" onChange={(e) => onApplyTheme(e.target.value)} wrapperClassName="w-24">
+        <option value="" disabled>{tr("Tema")}</option>
+        {DECK_THEMES.map((th) => <option key={th.id} value={th.id}>{tr(th.label)}</option>)}
+      </GamatoSelect>
 
       {textEl && (
         <>
@@ -138,6 +162,12 @@ export const SlideToolbar: React.FC<{
           <ToolBtn title={tr("Miring")} active={!!textEl.italic} onClick={() => onUpdateText({ italic: !textEl.italic })}>
             <Italic className="w-4 h-4" />
           </ToolBtn>
+          <ToolBtn title={tr("Garis bawah")} active={!!textEl.underline} onClick={() => onUpdateText({ underline: !textEl.underline })}>
+            <span className="underline font-bold text-sm">U</span>
+          </ToolBtn>
+          <GamatoSelect compact aria-label={tr("Font")} value={textEl.fontFamily ?? "Arial"} onChange={(e) => onUpdateText({ fontFamily: e.target.value })} wrapperClassName="w-36">
+            {FONT_FAMILIES.map((f) => <option key={f} value={f}>{f}</option>)}
+          </GamatoSelect>
           <ToolBtn title={tr("Rata Kiri")} active={(textEl.align ?? "left") === "left"} onClick={() => onUpdateText({ align: "left" })}>
             <AlignLeft className="w-4 h-4" />
           </ToolBtn>
@@ -163,6 +193,18 @@ export const SlideToolbar: React.FC<{
       {selected && (
         <>
           <Sep />
+          <GamatoSelect compact aria-label={tr("Ratakan ke slide")} value="" onChange={(e) => onAlign(e.target.value as "left" | "centerH" | "right" | "top" | "centerV" | "bottom")} wrapperClassName="w-32">
+            <option value="" disabled>{tr("Ratakan")}</option>
+            <option value="left">{tr("Kiri")}</option>
+            <option value="centerH">{tr("Tengah (horizontal)")}</option>
+            <option value="right">{tr("Kanan")}</option>
+            <option value="top">{tr("Atas")}</option>
+            <option value="centerV">{tr("Tengah (vertikal)")}</option>
+            <option value="bottom">{tr("Bawah")}</option>
+          </GamatoSelect>
+          <ToolBtn title={tr("Duplikat elemen (Ctrl+D)")} onClick={onDuplicateElement}>
+            <span className="text-xs font-bold">⧉</span>
+          </ToolBtn>
           <ToolBtn title={tr("Ke Depan")} onClick={onBringToFront}>
             <BringToFront className="w-4 h-4" />
           </ToolBtn>
@@ -210,6 +252,7 @@ export const SlideToolbar: React.FC<{
           </button>
           <AnchoredPortal anchorRef={exportRef} open={exportOpen} align="end" offset={6} panelRef={exportPopRef} role="menu" aria-label={tr("Ekspor")} className="w-44 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden">
               {[
+                { label: tr("PowerPoint (.pptx)"), fn: onExportPptx },
                 { label: tr("PDF (.pdf)"), fn: onExportPdf },
                 { label: tr("Gambar (.zip)"), fn: onExportImages },
               ].map((opt) => (

@@ -2,7 +2,7 @@ import React from "react";
 import {
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
   Undo2, Redo2, Rows3, Columns3, Trash2, Download, Upload,
-  ChevronDown,
+  ChevronDown, ArrowDownAZ, ArrowUpZA, ArrowDownToLine, ArrowRightToLine, Search, Snowflake, Grid2x2, PanelLeft,
 } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
@@ -55,7 +55,19 @@ export const SheetToolbar: React.FC<{
   onExportCsv: () => void;
   onExportXlsx: () => void;
   onExportPdf: () => void;
-}> = ({ format, onFormat, canUndo, canRedo, onUndo, onRedo, onInsertRow, onInsertCol, onDeleteRow, onDeleteCol, onImportCsv, onExportCsv, onExportXlsx, onExportPdf }) => {
+  onSort: (asc: boolean) => void;
+  onFill: (dir: "down" | "right") => void;
+  onBorders: (mode: "all" | "outer" | "bottom" | "top" | "none") => void;
+  onToggleFreezeRow: () => void;
+  onToggleFreezeCol: () => void;
+  frozenRow: boolean;
+  frozenCol: boolean;
+  onFind: () => void;
+}> = ({ format, onFormat, canUndo, canRedo, onUndo, onRedo, onInsertRow, onInsertCol, onDeleteRow, onDeleteCol, onImportCsv, onExportCsv, onExportXlsx, onExportPdf, onSort, onFill, onBorders, onToggleFreezeRow, onToggleFreezeCol, frozenRow, frozenCol, onFind }) => {
+  const [borderOpen, setBorderOpen] = React.useState(false);
+  const borderRef = React.useRef<HTMLDivElement>(null);
+  const borderPopRef = React.useRef<HTMLDivElement | null>(null);
+  useOutsideClose(borderOpen, [borderRef, borderPopRef], () => setBorderOpen(false));
   const importRef = React.useRef<HTMLInputElement>(null);
   const [exportOpen, setExportOpen] = React.useState(false);
   const exportRef = React.useRef<HTMLDivElement>(null);
@@ -104,11 +116,44 @@ export const SheetToolbar: React.FC<{
           <option value="integer">{tr("Bulat")}</option>
           <option value="percent">{tr("Persen (%)")}</option>
           <option value="currency">{tr("Mata Uang (Rp)")}</option>
+          <option value="date">{tr("Tanggal")}</option>
         </GamatoSelect>
       </div>
       <Sep />
       <GamatoColorPicker compact label={tr("Warna isi sel")} value={format.bg ?? "#ffffff"} onChange={(hex) => onFormat({ bg: hex })} />
       <GamatoColorPicker compact label={tr("Warna teks sel")} value={format.color ?? "#0f172a"} onChange={(hex) => onFormat({ color: hex })} />
+      <div className="relative" ref={borderRef}>
+        <ToolBtn title={tr("Garis tepi sel")} active={borderOpen} onClick={() => setBorderOpen((v) => !v)}>
+          <Grid2x2 className="w-4 h-4" />
+        </ToolBtn>
+        <AnchoredPortal anchorRef={borderRef} open={borderOpen} offset={6} panelRef={borderPopRef} role="menu" aria-label={tr("Garis tepi sel")} className="w-44 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden">
+          {([["all", tr("Semua garis")], ["outer", tr("Garis luar")], ["top", tr("Garis atas")], ["bottom", tr("Garis bawah")], ["none", tr("Tanpa garis")]] as const).map(([k, l]) => (
+            <button key={k} type="button" role="menuitem" onClick={() => { onBorders(k); setBorderOpen(false); }} className="w-full text-left px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700">{l}</button>
+          ))}
+        </AnchoredPortal>
+      </div>
+      <Sep />
+      <ToolBtn title={tr("Urutkan A→Z (kolom aktif)")} onClick={() => onSort(true)}>
+        <ArrowDownAZ className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Urutkan Z→A (kolom aktif)")} onClick={() => onSort(false)}>
+        <ArrowUpZA className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Isi ke Bawah (Ctrl+D)")} onClick={() => onFill("down")}>
+        <ArrowDownToLine className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Isi ke Kanan (Ctrl+R)")} onClick={() => onFill("right")}>
+        <ArrowRightToLine className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Bekukan baris pertama")} active={frozenRow} onClick={onToggleFreezeRow}>
+        <Snowflake className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Bekukan kolom pertama")} active={frozenCol} onClick={onToggleFreezeCol}>
+        <PanelLeft className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Cari & ganti (Ctrl+F)")} onClick={onFind}>
+        <Search className="w-4 h-4" />
+      </ToolBtn>
       <Sep />
       <ToolBtn title={tr("Sisipkan Baris di Bawah")} onClick={onInsertRow}>
         <Rows3 className="w-4 h-4" />

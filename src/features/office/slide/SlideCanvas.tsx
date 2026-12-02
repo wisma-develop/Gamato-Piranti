@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/utils/cn";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement } from "./slideModel";
+import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement, fontStack } from "./slideModel";
 import { tr } from "@/i18n";
 
 type DragMode = "move" | "resize-nw" | "resize-ne" | "resize-sw" | "resize-se";
@@ -167,7 +167,8 @@ export const SlideCanvas: React.FC<{
                       fontStyle: el.italic ? "italic" : "normal",
                       textAlign: el.align ?? "left",
                       color: el.color,
-                      fontFamily: "Arial, sans-serif",
+                      fontFamily: fontStack(el.fontFamily),
+                      textDecoration: el.underline ? "underline" : "none",
                       lineHeight: 1.3,
                     }}
                   />
@@ -180,7 +181,8 @@ export const SlideCanvas: React.FC<{
                       fontStyle: el.italic ? "italic" : "normal",
                       textAlign: el.align ?? "left",
                       color: el.color,
-                      fontFamily: "Arial, sans-serif",
+                      fontFamily: fontStack(el.fontFamily),
+                      textDecoration: el.underline ? "underline" : "none",
                       lineHeight: 1.3,
                     }}
                   >

@@ -13,7 +13,7 @@ import {
 import { buildCsv, parseCsv as parseCsvRows } from "@/lib/csv";
 import { LOCALE, tr } from "@/i18n";
 
-export type NumberFormat = "general" | "number" | "currency" | "percent" | "integer";
+export type NumberFormat = "general" | "number" | "currency" | "percent" | "integer" | "date";
 export type TextAlign = "left" | "center" | "right";
 
 export interface CellFormat {
@@ -25,6 +25,8 @@ export interface CellFormat {
   decimals?: number;
   bg?: string; // hex color
   color?: string; // hex color
+  /** garis tepi sel (t=atas, r=kanan, b=bawah, l=kiri) */
+  borders?: { t?: boolean; r?: boolean; b?: boolean; l?: boolean };
 }
 
 export interface CellData {
@@ -40,6 +42,9 @@ export interface SheetData {
   cells: Record<string, CellData>;
   colWidths?: Record<number, number>;
   rowHeights?: Record<number, number>;
+  /** bekukan baris pertama / kolom pertama saat menggulir */
+  frozenRow?: boolean;
+  frozenCol?: boolean;
 }
 
 export const DEFAULT_ROWS = 60;
@@ -63,9 +68,10 @@ export function cellKey(addr: CellAddr): string {
  * transitively, through another cell that's mid-cycle) resolves to
  * {error:"#CIRCULAR!"} instead of hanging.
  */
-export function computeSheet(sheet: SheetData): Record<string, EvalResult> {
+export function computeSheet(sheet: SheetData, all?: SheetData[]): Record<string, EvalResult> {
   const cache = new Map<string, EvalResult>();
   const resolving = new Set<string>();
+  const book = all && all.length ? all : [sheet];
 
   function coerceRaw(raw: string): EvalResult {
     if (raw === "") return null;
@@ -74,40 +80,57 @@ export function computeSheet(sheet: SheetData): Record<string, EvalResult> {
     return raw;
   }
 
-  function resolve(addr: CellAddr): EvalResult {
+  const findSheet = (name: string): SheetData | undefined => book.find((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
+
+  /** Menghitung satu sel pada `owner`; cache & deteksi sirkular memakai kunci "namaSheet!A1" sehingga lintas-sheet ikut terlindungi. */
+  function resolveIn(owner: SheetData, addr: CellAddr): EvalResult {
+    let target = owner;
+    if (addr.sheet) {
+      const found = findSheet(addr.sheet);
+      if (!found) return { error: "#REF!" };
+      target = found;
+    }
+    if (addr.row < 0 || addr.col < 0) return { error: "#REF!" };
     const key = cellKey(addr);
-    if (cache.has(key)) return cache.get(key)!;
-    const cell = sheet.cells[key];
+    const gkey = `${target.name}!${key}`;
+    if (cache.has(gkey)) return cache.get(gkey)!;
+    const cell = target.cells[key];
     if (!cell || cell.raw === "") {
-      cache.set(key, null);
+      cache.set(gkey, null);
       return null;
     }
     if (!cell.raw.startsWith("=")) {
       const v = coerceRaw(cell.raw);
-      cache.set(key, v);
+      cache.set(gkey, v);
       return v;
     }
-    if (resolving.has(key)) {
-      return { error: "#CIRCULAR!" };
-    }
-    resolving.add(key);
-    const result = evaluateFormula(cell.raw.slice(1), resolve);
-    resolving.delete(key);
-    cache.set(key, result);
+    if (resolving.has(gkey)) return { error: "#CIRCULAR!" };
+    resolving.add(gkey);
+    const result = evaluateFormula(cell.raw.slice(1), (a) => resolveIn(target, a));
+    resolving.delete(gkey);
+    cache.set(gkey, result);
     return result;
   }
 
   for (const key of Object.keys(sheet.cells)) {
     const addr = parseCellAddr(key);
-    if (addr) resolve(addr);
+    if (addr) resolveIn(sheet, addr);
   }
-  return Object.fromEntries(cache);
+  const prefix = `${sheet.name}!`;
+  const out: Record<string, EvalResult> = {};
+  for (const [k, v] of cache) if (k.startsWith(prefix)) out[k.slice(prefix.length)] = v;
+  return out;
 }
 
 /** Format an evaluated cell value for display, applying number format + decimals. */
 export function formatCellValue(value: EvalResult, format?: CellFormat): string {
   if (value === null || value === undefined) return "";
   if (isErrorValue(value)) return value.error;
+  if (format?.numberFormat === "date") {
+    const iso = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim()) : null;
+    const d = iso ? new Date(Date.UTC(+iso[1], +iso[2] - 1, +iso[3])) : typeof value === "number" ? new Date(Date.UTC(1899, 11, 30) + Math.round(value) * 86400000) : null;
+    if (d && !Number.isNaN(d.getTime())) return d.toLocaleDateString(LOCALE, { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
+  }
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (typeof value === "string") return value;
 

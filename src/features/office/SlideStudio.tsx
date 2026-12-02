@@ -14,6 +14,12 @@ import {
   createEmptySlide,
   createTitleSlide,
   newId,
+  SLIDE_WIDTH,
+  SLIDE_HEIGHT,
+  DECK_THEMES,
+  applyLayout,
+  applyThemeToDeck,
+  type LayoutKind,
   type Deck,
   type Slide,
   type SlideElement,
@@ -21,6 +27,7 @@ import {
   type TextAlign,
 } from "./slide/slideModel";
 import { deckToImagesZipBlob, deckToPdfBlob } from "./slide/exportPdf";
+import { deckToPptxBlob } from "./slide/exportPptx";
 import { SlideToolbar } from "./slide/SlideToolbar";
 import { SlideCanvas } from "./slide/SlideCanvas";
 import { tr } from "@/i18n";
@@ -205,12 +212,75 @@ export const SlideStudio: React.FC = () => {
   }, [debounced]);
 
   const updateTextFormat = useCallback(
-    (patch: Partial<{ bold: boolean; italic: boolean; align: TextAlign; color: string; fontSize: number }>) => {
+    (patch: Partial<{ bold: boolean; italic: boolean; underline: boolean; fontFamily: string; align: TextAlign; color: string; fontSize: number }>) => {
       if (!selectedId) return;
       changeElement(selectedId, patch as Partial<SlideElement>);
     },
     [selectedId, changeElement]
   );
+
+  const clipEl = useRef<SlideElement | null>(null);
+  const duplicateElement = useCallback(() => {
+    const src = activeSlide.elements.find((e) => e.id === selectedId) ?? clipEl.current;
+    if (!src) return;
+    const copy = { ...src, id: newId("el"), x: src.x + 20, y: src.y + 20 } as SlideElement;
+    mutateActiveSlide((slide) => ({ ...slide, elements: [...slide.elements, copy] }));
+    setSelectedId(copy.id);
+  }, [activeSlide.elements, selectedId, mutateActiveSlide]);
+
+  const alignSelected = useCallback(
+    (mode: "left" | "centerH" | "right" | "top" | "centerV" | "bottom") => {
+      if (!selectedId) return;
+      mutateActiveSlide((slide) => ({
+        ...slide,
+        elements: slide.elements.map((e) => {
+          if (e.id !== selectedId) return e;
+          const w = Math.abs(e.width), h = Math.abs(e.height);
+          const x0 = e.width < 0 ? e.width : 0, y0 = e.height < 0 ? e.height : 0;
+          if (mode === "left") return { ...e, x: -x0 };
+          if (mode === "centerH") return { ...e, x: (SLIDE_WIDTH - w) / 2 - x0 };
+          if (mode === "right") return { ...e, x: SLIDE_WIDTH - w - x0 };
+          if (mode === "top") return { ...e, y: -y0 };
+          if (mode === "centerV") return { ...e, y: (SLIDE_HEIGHT - h) / 2 - y0 };
+          return { ...e, y: SLIDE_HEIGHT - h - y0 };
+        }),
+      }));
+    },
+    [selectedId, mutateActiveSlide]
+  );
+
+  const applySlideLayout = useCallback(
+    (kind: LayoutKind) => {
+      mutateActiveSlide((slide) => applyLayout(slide, kind));
+      setSelectedId(null);
+    },
+    [mutateActiveSlide]
+  );
+
+  const applyTheme = useCallback(
+    (id: string) => {
+      const th = DECK_THEMES.find((x) => x.id === id);
+      if (th) history.set((prev) => applyThemeToDeck(prev, th));
+    },
+    [history]
+  );
+
+  const setNotes = useCallback(
+    (notes: string) => mutateActiveSlide((slide) => ({ ...slide, notes }), { commit: false }),
+    [mutateActiveSlide]
+  );
+
+  const exportPptx = useCallback(async () => {
+    setIsExporting(true);
+    try {
+      downloadBlob(await deckToPptxBlob(deck), `${sanitizeFileName(deck.title || "presentasi")}.pptx`);
+      showToast(tr("PPTX berhasil diunduh."), "success");
+    } catch {
+      showToast(tr("Gagal membuat PPTX."), "error");
+    } finally {
+      setIsExporting(false);
+    }
+  }, [deck, showToast]);
 
   const changeText = useCallback(
     (id: string, text: string) => {
@@ -310,6 +380,21 @@ export const SlideStudio: React.FC = () => {
       } else if (meta && e.key.toLowerCase() === "y") {
         e.preventDefault();
         history.redo();
+      } else if (meta && e.key.toLowerCase() === "d" && selectedId) {
+        e.preventDefault();
+        duplicateElement();
+      } else if (meta && e.key.toLowerCase() === "c" && selectedId) {
+        clipEl.current = activeSlide.elements.find((x) => x.id === selectedId) ?? null;
+      } else if (meta && e.key.toLowerCase() === "v" && clipEl.current) {
+        e.preventDefault();
+        duplicateElement();
+      } else if (selectedId && e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        mutateActiveSlide((slide) => ({ ...slide, elements: slide.elements.map((x) => (x.id === selectedId ? { ...x, x: x.x + dx, y: x.y + dy } : x)) }), { commit: false });
+        debounced.schedule();
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
         e.preventDefault();
         deleteSelected();
@@ -319,7 +404,7 @@ export const SlideStudio: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [presenting, deck.slides.length, selectedId, deleteSelected, history]);
+  }, [presenting, deck.slides.length, selectedId, deleteSelected, history, duplicateElement, activeSlide.elements, mutateActiveSlide, debounced]);
 
   const presentRef = useRef<HTMLDivElement>(null);
   const startPresent = useCallback(() => {
@@ -347,6 +432,11 @@ export const SlideStudio: React.FC = () => {
         onBringToFront={bringToFront}
         onSendToBack={sendToBack}
         onUpdateText={updateTextFormat}
+        onApplyLayout={applySlideLayout}
+        onApplyTheme={applyTheme}
+        onAlign={alignSelected}
+        onDuplicateElement={duplicateElement}
+        onExportPptx={exportPptx}
         canUndo={history.canUndo}
         canRedo={history.canRedo}
         onUndo={() => history.undo()}
@@ -444,6 +534,17 @@ export const SlideStudio: React.FC = () => {
               setEditingTextId(null);
             }}
           />
+          <label className="block mt-4">
+            <span className="block text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-1.5">{tr("Catatan pembicara")}</span>
+            <textarea
+              value={activeSlide.notes ?? ""}
+              onChange={(e) => setNotes(e.target.value)}
+              onBlur={commitDrag}
+              rows={3}
+              placeholder={tr("Tulis catatan untuk slide ini (ikut diekspor ke .pptx)…")}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-y"
+            />
+          </label>
         </div>
       </div>
 

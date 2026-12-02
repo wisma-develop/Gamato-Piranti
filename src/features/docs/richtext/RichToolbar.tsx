@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bold, Italic, ListOrdered, Link2, Image as ImageIcon, AlignLeft, AlignCenter, AlignRight, Type, Rows3, Square, Circle, Minus, ArrowRight, Shapes, Palette, Highlighter } from "lucide-react";
+import { Bold, Italic, ListOrdered, Link2, Image as ImageIcon, AlignLeft, AlignCenter, AlignRight, Type, Rows3, Square, Circle, Minus, ArrowRight, Shapes, Palette, Highlighter, Table2, IndentIncrease, IndentDecrease, SeparatorHorizontal } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { GamatoTooltip } from "@/components/ui/GamatoTooltip";
 import { GamatoSelect } from "@/components/ui/GamatoSelect";
@@ -10,7 +10,9 @@ import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { cmdBold, cmdItalic, cmdUnderline, cmdStrikethrough, cmdSubscript, cmdSuperscript,
   cmdToggleList, cmdAlign, cmdForeColor, cmdHighlight,
   cmdFontName, cmdFontSize, cmdChangeCaseSelection, cmdInsertLink, cmdInsertImage, cmdRemoveFormat,
-  cmdSetLineHeight, cmdSetSpaceAfter, cmdInsertShape, type ShapeKind, type CaseMode,
+  cmdSetLineHeight, cmdSetSpaceAfter, cmdInsertShape, type ShapeKind,
+  cmdSetBlockStyle, currentBlockStyle, cmdIndentBlocks, cmdInsertHr, cmdInsertPageBreak, cmdInsertTable, cmdTableOp, cmdSetCellBackground, tableContext,
+  type BlockStyle, type TableOp,
 } from "./commands";
 import { tr } from "@/i18n";
 
@@ -52,7 +54,8 @@ const ToolBtn: React.FC<{
         className
       )}
     >
-      {children}
+      {/* teks singkat di tombol (Tx, AA, x₂) bersifat dekoratif; nama aksesibel = aria-label */}
+      <span aria-hidden="true" className="inline-flex items-center justify-center">{children}</span>
     </button>
   </GamatoTooltip>
 );
@@ -60,16 +63,25 @@ const ToolBtn: React.FC<{
 const Sep: React.FC = () => <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 mx-1 shrink-0" />;
 
 export const RichToolbar: React.FC<{
-  editorRef: React.RefObject<HTMLDivElement>;
+  editorRef: React.RefObject<HTMLDivElement | null>;
   onAfterCommand: () => void;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
-}> = ({ editorRef, onAfterCommand, onUndo, onRedo, canUndo, canRedo }) => {
+  onNotice?: (msg: string) => void;
+}> = ({ editorRef, onAfterCommand, onUndo, onRedo, canUndo, canRedo, onNotice }) => {
   const dialog = useDialog();
   const [fontSize, setFontSize] = useState(16);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [blockStyle, setBlockStyle] = useState<BlockStyle | "other">("p");
+  const [inTable, setInTable] = useState(false);
+  const [tableMenuOpen, setTableMenuOpen] = useState(false);
+  const tableAnchorRef = useRef<HTMLDivElement>(null);
+  const [tblRows, setTblRows] = useState(3);
+  const [tblCols, setTblCols] = useState(3);
+  const [tblHeader, setTblHeader] = useState(true);
+  const [cellColorOpen, setCellColorOpen] = useState(false);
   const shapeAnchorRef = useRef<HTMLDivElement>(null);
   const [textColorOpen, setTextColorOpen] = useState(false);
   const [highlightOpen, setHighlightOpen] = useState(false);
@@ -143,6 +155,8 @@ export const RichToolbar: React.FC<{
       const el = editorRef.current;
       const sel = window.getSelection();
       if (!el || !sel || !sel.anchorNode || !el.contains(sel.anchorNode)) return;
+      setBlockStyle(currentBlockStyle(el));
+      setInTable(!!tableContext(el));
       try {
         setActiveStates({
           bold: document.queryCommandState("bold"),
@@ -221,6 +235,26 @@ export const RichToolbar: React.FC<{
       <ToolBtn title={tr("Ulangi (Ctrl+Y)")} onClick={onRedo} className={!canRedo ? "opacity-30 pointer-events-none" : undefined}>↻</ToolBtn>
 
       <Sep />
+
+      {/* Gaya paragraf */}
+      <GamatoTooltip label={tr("Gaya paragraf")}>
+        <GamatoSelect
+          value={blockStyle === "other" ? "" : blockStyle}
+          onMouseDown={(e) => { e.stopPropagation(); saveSelection(); }}
+          onFocus={saveSelection}
+          onChange={(e) => { if (editorRef.current) withRestoredSelection(() => cmdSetBlockStyle(e.target.value as BlockStyle, editorRef.current!)); }}
+          className="h-8 px-2 py-0 rounded-lg text-xs font-medium max-w-[8rem]"
+          aria-label={`${tr("Gaya paragraf")}: ${({ p: tr("Normal"), h1: tr("Judul 1"), h2: tr("Judul 2"), h3: tr("Judul 3"), h4: tr("Judul 4"), quote: tr("Kutipan") } as Record<string, string>)[blockStyle] ?? tr("Gaya")}`}
+        >
+          <option value="" disabled>{tr("Gaya")}</option>
+          <option value="p">{tr("Normal")}</option>
+          <option value="h1">{tr("Judul 1")}</option>
+          <option value="h2">{tr("Judul 2")}</option>
+          <option value="h3">{tr("Judul 3")}</option>
+          <option value="h4">{tr("Judul 4")}</option>
+          <option value="quote">{tr("Kutipan")}</option>
+        </GamatoSelect>
+      </GamatoTooltip>
 
       {/* Font family */}
       <GamatoTooltip label={tr("Jenis font")}>
@@ -409,6 +443,12 @@ export const RichToolbar: React.FC<{
       >
         <ListOrdered className="w-4 h-4" />
       </ToolBtn>
+      <ToolBtn title={tr("Kurangi indentasi")} onClick={() => { if (editorRef.current) withFocus(() => cmdIndentBlocks(-1, editorRef.current!)); }}>
+        <IndentDecrease className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Tambah indentasi")} onClick={() => { if (editorRef.current) withFocus(() => cmdIndentBlocks(1, editorRef.current!)); }}>
+        <IndentIncrease className="w-4 h-4" />
+      </ToolBtn>
 
       <Sep />
 
@@ -493,11 +533,105 @@ export const RichToolbar: React.FC<{
         )}
       </div>
 
+      {/* Tabel */}
+      <div className="relative" ref={tableAnchorRef}>
+        <ToolBtn title={tr("Sisipkan tabel")} onClick={() => { saveSelection(); setTableMenuOpen((v) => !v); }} active={tableMenuOpen}>
+          <Table2 className="w-4 h-4" />
+        </ToolBtn>
+        {tableMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-10" onClick={() => setTableMenuOpen(false)} />
+            <AnchoredPortal anchorRef={tableAnchorRef} open role="dialog" aria-label={tr("Sisipkan tabel")} offset={4} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg p-3 w-60 max-w-[calc(100vw-1rem)] space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">{tr("Ukuran tabel")}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr("Jumlah baris")}
+                  <input type="number" min={1} max={50} value={tblRows} onChange={(e) => setTblRows(Math.max(1, Math.min(50, parseInt(e.target.value) || 1)))} className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr("Jumlah kolom")}
+                  <input type="number" min={1} max={12} value={tblCols} onChange={(e) => setTblCols(Math.max(1, Math.min(12, parseInt(e.target.value) || 1)))} className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5 text-sm" />
+                </label>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={tblHeader} onChange={(e) => setTblHeader(e.target.checked)} className="accent-indigo-600" />
+                {tr("Baris pertama sebagai judul kolom")}
+              </label>
+              <button
+                type="button"
+                onClick={() => { setTableMenuOpen(false); if (editorRef.current) withRestoredSelection(() => cmdInsertTable(editorRef.current!, tblRows, tblCols, tblHeader)); }}
+                className="w-full h-9 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+              >
+                {tr("Sisipkan")}
+              </button>
+            </AnchoredPortal>
+          </>
+        )}
+      </div>
+      <ToolBtn title={tr("Garis pemisah")} onClick={() => { if (editorRef.current) withFocus(() => cmdInsertHr(editorRef.current!)); }}>—</ToolBtn>
+      <ToolBtn title={tr("Pemisah halaman")} onClick={() => { if (editorRef.current) withFocus(() => cmdInsertPageBreak(editorRef.current!, tr("Pemisah halaman"))); }}>
+        <SeparatorHorizontal className="w-4 h-4" />
+      </ToolBtn>
+
       <Sep />
 
       <ToolBtn title={tr("Hapus semua format")} onClick={() => withFocus(cmdRemoveFormat)}>
         {tr("Tx")}
       </ToolBtn>
+
+      {inTable && (
+        <div className="basis-full flex flex-wrap items-center gap-1 pt-2 mt-1 border-t border-slate-100 dark:border-slate-800" role="toolbar" aria-label={tr("Alat tabel")}>
+          <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400 mr-1">{tr("Tabel")}</span>
+          {([
+            ["rowAbove", tr("+ Baris atas")],
+            ["rowBelow", tr("+ Baris bawah")],
+            ["colLeft", tr("+ Kolom kiri")],
+            ["colRight", tr("+ Kolom kanan")],
+            ["delRow", tr("− Baris")],
+            ["delCol", tr("− Kolom")],
+            ["mergeRight", tr("Gabung ke kanan")],
+            ["split", tr("Pisah sel")],
+            ["toggleHeader", tr("Baris judul")],
+            ["delTable", tr("Hapus tabel")],
+          ] as [TableOp, string][]).map(([op, label]) => (
+            <button
+              key={op}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (!editorRef.current) return;
+                editorRef.current.focus();
+                const err = cmdTableOp(op, editorRef.current);
+                if (err === "merged") onNotice?.(tr("Pisahkan sel gabungan dulu sebelum menambah/menghapus kolom."));
+                else if (err === "no-neighbor") onNotice?.(tr("Tidak ada sel di sebelah kanan untuk digabung."));
+                onAfterCommand();
+              }}
+              className={cn("h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800", op === "delTable" && "text-red-600 dark:text-red-400")}
+            >
+              {label}
+            </button>
+          ))}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => { e.preventDefault(); saveSelection(); }}
+              onClick={() => setCellColorOpen((v) => !v)}
+              className="h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              {tr("Warna sel")}
+            </button>
+            {cellColorOpen && (
+              <ColorSwatchPicker
+                presets={["#f1f5f9", "#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fecaca", "#e9d5ff", "#fed7aa"]}
+                allowNone
+                noneLabel={tr("Tanpa warna")}
+                onClose={() => setCellColorOpen(false)}
+                onPick={(c) => { if (editorRef.current) withRestoredSelection(() => cmdSetCellBackground(editorRef.current!, c === "transparent" ? null : c)); }}
+              />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

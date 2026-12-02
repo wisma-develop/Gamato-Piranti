@@ -384,3 +384,305 @@ export function cmdSetImageRotation(img: HTMLImageElement, degrees: number) {
   img.setAttribute("data-rotate", String(normalized));
   img.style.transform = normalized ? `rotate(${normalized}deg)` : "";
 }
+
+// ─── Gaya paragraf (Normal / Judul 1–4 / Kutipan) ───────────────────────────
+export type BlockStyle = "p" | "h1" | "h2" | "h3" | "h4" | "quote";
+
+const STYLE_TAG: Record<BlockStyle, string> = { p: "P", h1: "H1", h2: "H2", h3: "H3", h4: "H4", quote: "BLOCKQUOTE" };
+
+/** Mengubah paragraf terpilih menjadi Normal / Judul / Kutipan. Perataan, spasi, dan indentasi dipertahankan. */
+export function cmdSetBlockStyle(style: BlockStyle, editorRoot: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const range = sel.getRangeAt(0);
+  const targets: HTMLElement[] = [];
+  Array.from(editorRoot.children).forEach((child) => {
+    if (!(child instanceof HTMLElement) || !range.intersectsNode(child)) return;
+    if (["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE"].includes(child.tagName) && !child.hasAttribute("data-pagebreak")) targets.push(child);
+  });
+  if (!targets.length) return;
+  let last: HTMLElement | null = null;
+  targets.forEach((el) => {
+    const want = STYLE_TAG[style];
+    if (el.tagName === want) {
+      last = el;
+      return;
+    }
+    const next = document.createElement(want.toLowerCase());
+    next.innerHTML = el.innerHTML || "<br>";
+    if (el.style.textAlign) next.style.textAlign = el.style.textAlign;
+    if (el.style.lineHeight) next.style.lineHeight = el.style.lineHeight;
+    if (el.style.marginBottom) next.style.marginBottom = el.style.marginBottom;
+    if (el.style.marginLeft) next.style.marginLeft = el.style.marginLeft;
+    el.replaceWith(next);
+    last = next;
+  });
+  if (last) placeCaretAtEnd(last);
+}
+
+/** Gaya blok di posisi kursor (untuk menampilkan nilai dropdown). */
+export function currentBlockStyle(editorRoot: HTMLElement): BlockStyle | "other" {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return "p";
+  let node: Node | null = sel.anchorNode;
+  while (node && node.parentNode !== editorRoot) node = node.parentNode;
+  if (!node || !(node instanceof HTMLElement)) return "p";
+  switch (node.tagName) {
+    case "H1": return "h1";
+    case "H2": return "h2";
+    case "H3": return "h3";
+    case "H4": return "h4";
+    case "BLOCKQUOTE": return "quote";
+    case "P": case "DIV": return "p";
+    default: return "other";
+  }
+}
+
+// ─── Indentasi ──────────────────────────────────────────────────────────────
+const INDENT_STEP = 36;
+
+/** Menambah/mengurangi indentasi: butir daftar → naik/turun tingkat; paragraf → margin kiri. */
+export function cmdIndentBlocks(dir: 1 | -1, editorRoot: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const range = sel.getRangeAt(0);
+  Array.from(editorRoot.children).forEach((child) => {
+    if (!(child instanceof HTMLElement) || !range.intersectsNode(child)) return;
+    if (child.tagName === "UL" || child.tagName === "OL") {
+      const lis = Array.from(child.querySelectorAll("li")).filter((li) => range.intersectsNode(li)) as HTMLElement[];
+      // pindahkan dari belakang agar urutan tetap benar
+      (dir === 1 ? lis : [...lis].reverse()).forEach((li) => {
+        const list = li.parentElement as HTMLElement;
+        if (dir === 1) {
+          const prev = li.previousElementSibling as HTMLElement | null;
+          if (!prev || prev.tagName !== "LI") return;
+          let sub = Array.from(prev.children).find((c) => c.tagName === list.tagName && c.parentElement === prev) as HTMLElement | undefined;
+          if (!sub) {
+            sub = document.createElement(list.tagName.toLowerCase());
+            prev.appendChild(sub);
+          }
+          sub.appendChild(li);
+        } else {
+          const parentLi = list.parentElement;
+          if (!parentLi || parentLi.tagName !== "LI") return;
+          // butir sesudahnya ikut menjadi anak butir ini
+          const after: Element[] = [];
+          let n = li.nextElementSibling;
+          while (n) { after.push(n); n = n.nextElementSibling; }
+          if (after.length) {
+            const sub = document.createElement(list.tagName.toLowerCase());
+            after.forEach((a) => sub.appendChild(a));
+            li.appendChild(sub);
+          }
+          parentLi.after(li);
+          if (!list.children.length) list.remove();
+        }
+      });
+      return;
+    }
+    if (child.tagName === "TABLE" || child.hasAttribute("data-pagebreak") || child.tagName === "HR") return;
+    const cur = parseInt(child.style.marginLeft || "0", 10) || 0;
+    const next = Math.max(0, Math.min(360, cur + dir * INDENT_STEP));
+    if (next) child.style.marginLeft = `${next}px`;
+    else child.style.removeProperty("margin-left");
+  });
+}
+
+// ─── Garis pemisah & pemisah halaman ────────────────────────────────────────
+function topBlockAtCaret(editorRoot: HTMLElement): HTMLElement | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !editorRoot.contains(sel.anchorNode)) return null;
+  let node: Node | null = sel.anchorNode;
+  while (node && node.parentNode !== editorRoot) node = node.parentNode;
+  return node instanceof HTMLElement ? node : null;
+}
+
+function insertBlockAfterCaret(editorRoot: HTMLElement, el: HTMLElement) {
+  const top = topBlockAtCaret(editorRoot);
+  const isEmptyPara = !!top && (top.tagName === "P" || top.tagName === "DIV") && !(top.textContent || "").trim() && !top.querySelector("img");
+  if (top && isEmptyPara) top.replaceWith(el);
+  else if (top) top.after(el);
+  else editorRoot.appendChild(el);
+  // pastikan ada paragraf setelahnya untuk melanjutkan mengetik
+  let after = el.nextElementSibling as HTMLElement | null;
+  if (!after || ["TABLE", "HR"].includes(after.tagName) || after.hasAttribute("data-pagebreak")) {
+    const p = document.createElement("p");
+    p.innerHTML = "<br>";
+    el.after(p);
+    after = p;
+  }
+  return after;
+}
+
+export function cmdInsertHr(editorRoot: HTMLElement) {
+  const hr = document.createElement("hr");
+  hr.style.cssText = "border:0;border-top:1px solid #94a3b8;margin:12px 0;";
+  const after = insertBlockAfterCaret(editorRoot, hr);
+  if (after) placeCaretAtEnd(after);
+}
+
+export function cmdInsertPageBreak(editorRoot: HTMLElement, label: string) {
+  const div = document.createElement("div");
+  div.setAttribute("data-pagebreak", "1");
+  div.setAttribute("contenteditable", "false");
+  div.className = "gp-pagebreak";
+  div.setAttribute("data-label", label);
+  const after = insertBlockAfterCaret(editorRoot, div);
+  if (after) placeCaretAtEnd(after);
+}
+
+// ─── Tabel ──────────────────────────────────────────────────────────────────
+const CELL_STYLE = "border:1px solid #94a3b8;padding:6px 8px;vertical-align:top;min-width:48px;";
+
+function makeCell(header: boolean): HTMLElement {
+  const td = document.createElement(header ? "th" : "td");
+  td.style.cssText = CELL_STYLE + (header ? "background-color:#f1f5f9;font-weight:700;text-align:left;" : "");
+  td.innerHTML = "<br>";
+  return td;
+}
+
+export function cmdInsertTable(editorRoot: HTMLElement, rows: number, cols: number, headerRow: boolean) {
+  const r = Math.max(1, Math.min(50, Math.floor(rows)));
+  const c = Math.max(1, Math.min(12, Math.floor(cols)));
+  const table = document.createElement("table");
+  table.style.cssText = "border-collapse:collapse;width:100%;table-layout:fixed;margin:8px 0;";
+  const tbody = document.createElement("tbody");
+  for (let i = 0; i < r; i++) {
+    const tr = document.createElement("tr");
+    for (let j = 0; j < c; j++) tr.appendChild(makeCell(headerRow && i === 0));
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  insertBlockAfterCaret(editorRoot, table);
+  const first = table.querySelector("td,th") as HTMLElement | null;
+  if (first) placeCaretAtEnd(first);
+}
+
+export interface TableCtx {
+  table: HTMLTableElement;
+  row: HTMLTableRowElement;
+  cell: HTMLTableCellElement;
+}
+
+export function tableContext(editorRoot: HTMLElement): TableCtx | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !editorRoot.contains(sel.anchorNode)) return null;
+  let node: Node | null = sel.anchorNode;
+  let cell: HTMLTableCellElement | null = null;
+  while (node && node !== editorRoot) {
+    if (node instanceof HTMLElement && (node.tagName === "TD" || node.tagName === "TH") && !cell) cell = node as HTMLTableCellElement;
+    if (node instanceof HTMLElement && node.tagName === "TABLE" && cell) {
+      return { table: node as HTMLTableElement, row: cell.parentElement as HTMLTableRowElement, cell };
+    }
+    node = node.parentNode;
+  }
+  return null;
+}
+
+export type TableOp = "rowAbove" | "rowBelow" | "colLeft" | "colRight" | "delRow" | "delCol" | "delTable" | "toggleHeader" | "mergeRight" | "split" | "equalCols";
+
+/** Operasi tabel pada sel di posisi kursor. Mengembalikan pesan galat (kode) bila tidak bisa dilakukan, atau null bila sukses. */
+export function cmdTableOp(op: TableOp, editorRoot: HTMLElement): "no-table" | "merged" | "last" | "no-neighbor" | null {
+  const ctx = tableContext(editorRoot);
+  if (!ctx) return "no-table";
+  const { table, row, cell } = ctx;
+  const rows = Array.from(table.rows);
+  const hasSpans = rows.some((r) => Array.from(r.cells).some((c) => c.colSpan > 1 || c.rowSpan > 1));
+  const colIdx = Array.from(row.cells).indexOf(cell);
+
+  if (op === "delTable") {
+    const next = table.nextElementSibling as HTMLElement | null;
+    const prev = table.previousElementSibling as HTMLElement | null;
+    table.remove();
+    if (!editorRoot.children.length) editorRoot.innerHTML = "<p><br></p>";
+    else if (next) placeCaretAtEnd(next);
+    else if (prev) placeCaretAtEnd(prev);
+    return null;
+  }
+  if (op === "toggleHeader") {
+    const first = table.rows[0];
+    const isHeader = Array.from(first.cells).every((c) => c.tagName === "TH");
+    Array.from(first.cells).forEach((c) => {
+      const n = document.createElement(isHeader ? "td" : "th");
+      n.setAttribute("style", c.getAttribute("style") || "");
+      if (isHeader) {
+        n.style.removeProperty("font-weight");
+        if (n.style.backgroundColor === "rgb(241, 245, 249)") n.style.removeProperty("background-color");
+      } else {
+        n.style.fontWeight = "700";
+        if (!n.style.backgroundColor) n.style.backgroundColor = "#f1f5f9";
+      }
+      n.innerHTML = c.innerHTML;
+      if (c.colSpan > 1) n.colSpan = c.colSpan;
+      c.replaceWith(n);
+    });
+    return null;
+  }
+  if (op === "equalCols") {
+    table.querySelectorAll("col,colgroup").forEach((c) => c.remove());
+    Array.from(table.rows).forEach((r) => Array.from(r.cells).forEach((c) => c.style.removeProperty("width")));
+    return null;
+  }
+  if (op === "mergeRight") {
+    const next = cell.nextElementSibling as HTMLTableCellElement | null;
+    if (!next) return "no-neighbor";
+    const keep = (next.textContent || "").trim() || next.querySelector("img") ? next.innerHTML : "";
+    if (keep) cell.innerHTML = ((cell.textContent || "").trim() ? cell.innerHTML + " " : "") + keep;
+    cell.colSpan = cell.colSpan + next.colSpan;
+    next.remove();
+    return null;
+  }
+  if (op === "split") {
+    if (cell.colSpan <= 1) return null;
+    const extra = cell.colSpan - 1;
+    cell.colSpan = 1;
+    cell.removeAttribute("colspan");
+    for (let i = 0; i < extra; i++) cell.after(makeCell(false));
+    return null;
+  }
+  if (op === "rowAbove" || op === "rowBelow") {
+    const nr = document.createElement("tr");
+    const count = Array.from(row.cells).reduce((a, c) => a + c.colSpan, 0);
+    for (let i = 0; i < count; i++) nr.appendChild(makeCell(false));
+    if (op === "rowAbove") row.before(nr);
+    else row.after(nr);
+    return null;
+  }
+  if (op === "delRow") {
+    if (rows.length <= 1) {
+      table.remove();
+      if (!editorRoot.children.length) editorRoot.innerHTML = "<p><br></p>";
+      return null;
+    }
+    row.remove();
+    return null;
+  }
+  // operasi kolom: butuh tabel tanpa sel gabungan agar indeks kolom konsisten
+  if (hasSpans) return "merged";
+  if (op === "colLeft" || op === "colRight") {
+    rows.forEach((r, ri) => {
+      const ref = r.cells[colIdx];
+      const nc = makeCell(r.cells[0]?.tagName === "TH" && ri === 0);
+      if (ref) (op === "colLeft" ? ref.before(nc) : ref.after(nc));
+      else r.appendChild(nc);
+    });
+    return null;
+  }
+  if (op === "delCol") {
+    if (row.cells.length <= 1) {
+      table.remove();
+      if (!editorRoot.children.length) editorRoot.innerHTML = "<p><br></p>";
+      return null;
+    }
+    rows.forEach((r) => r.cells[colIdx]?.remove());
+    return null;
+  }
+  return null;
+}
+
+export function cmdSetCellBackground(editorRoot: HTMLElement, color: string | null) {
+  const ctx = tableContext(editorRoot);
+  if (!ctx) return;
+  if (color) ctx.cell.style.backgroundColor = color;
+  else ctx.cell.style.removeProperty("background-color");
+}
