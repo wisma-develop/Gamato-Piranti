@@ -7,6 +7,7 @@ import { Input, Btn, SectionBadge } from "@/components/ui/primitives";
 import { RichToolbar } from "./richtext/RichToolbar";
 import { ImageInspector } from "./richtext/ImageInspector";
 import { parseEditorDoc } from "./richtext/parseEditor";
+import { cleanEditorHtml, paginate } from "./richtext/paginate";
 import { DEFAULT_PAGE_SETUP, CM_TO_PX, normalizePageSetup, pageDimsPt, type PageSetup, type PaperSize } from "./richtext/pageSetup";
 import { importFileToHtml, textToHtml, importKindOf } from "./richtext/importDocs";
 import { blocksToMarkdown, buildHtmlDocument, printHtmlDocument } from "./richtext/exportText";
@@ -100,7 +101,7 @@ export const DocTools: React.FC = () => {
   const commitHistory = (opts?: { continuous?: boolean }) => {
     const el = editorRef.current;
     if (!el) return;
-    contentHistory.set(el.innerHTML, { commit: !opts?.continuous });
+    contentHistory.set(cleanEditorHtml(el), { commit: !opts?.continuous });
     if (opts?.continuous) scheduleContentCommit();
   };
   const applyRestoredHtml = (html: string | undefined) => {
@@ -160,15 +161,63 @@ export const DocTools: React.FC = () => {
     // innerText sebuah paragraf kosong (<p><br></p>) adalah "\n" — dibuang agar dokumen kosong = 0 karakter/baris.
     setPlainText((el.innerText || "").replace(/\u200b/g, "").replace(/\n+$/g, ""));
     setHasImages(!!el.querySelector("img, table, hr"));
-    const cs = getComputedStyle(el);
-    const contentH = Math.max(100, el.scrollHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
-    const dims = pageDimsPt(pageRef.current);
-    const pageContentPx = Math.max(200, (dims.h / 72) * 96 - (pageRef.current.margins.top + pageRef.current.margins.bottom) * CM_TO_PX);
-    setPageCount(Math.max(1 + el.querySelectorAll("[data-pagebreak]").length, Math.ceil(contentH / pageContentPx)));
+    schedulePaginate();
     setHeadings(Array.from(el.querySelectorAll("h1,h2,h3,h4")).map((h, i) => ({ text: (h.textContent || "").trim(), level: parseInt(h.tagName[1], 10), i })).filter((h) => h.text));
   };
   const pageRef = useRef(page);
   pageRef.current = page;
+
+  // ─── Paginasi: editor tampil sebagai lembar kertas terpisah ────────────────
+  const PAGE_GAP = 28;
+  const [zoomMode, setZoomMode] = useState<"auto" | "fit" | number>("auto");
+  const [deskW, setDeskW] = useState(0);
+  const deskRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const pagTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paperW = Math.round((pageDimsPt(page).w / 72) * 96);
+  const paperH = Math.round((pageDimsPt(page).h / 72) * 96);
+  const fitZ = deskW > 0 ? Math.max(0.25, (deskW - 8) / paperW) : 1;
+  const zoom = zoomMode === "fit" ? Math.min(2, fitZ) : zoomMode === "auto" ? Math.min(1, fitZ) : zoomMode;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const runPaginate = () => {
+    const el = editorRef.current;
+    if (!el || composingRef.current) return;
+    const p = pageRef.current;
+    const n = paginate(el, { P: Math.round((pageDimsPt(p).h / 72) * 96), G: PAGE_GAP, mt: p.margins.top * CM_TO_PX, mb: p.margins.bottom * CM_TO_PX }, zoomRef.current);
+    setPageCount(n);
+  };
+  const schedulePaginate = () => {
+    if (pagTimer.current) clearTimeout(pagTimer.current);
+    pagTimer.current = setTimeout(runPaginate, 70);
+  };
+  useEffect(() => {
+    const el = deskRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setDeskW(el.clientWidth - (parseFloat(getComputedStyle(el).paddingLeft) || 0) * 2));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    runPaginate();
+    (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready.then(runPaginate);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, zoom]);
+  // Ctrl + roda mouse = zoom (seperti Word)
+  useEffect(() => {
+    const el = deskRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoomMode((m) => {
+        const cur = m === "auto" || m === "fit" ? zoomRef.current : m;
+        return Math.min(2, Math.max(0.25, Math.round((cur + (e.deltaY < 0 ? 0.1 : -0.1)) * 20) / 20));
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   /** For every discrete edit (toolbar command, image edit, find & replace, template load, ...): sync stats AND record an undo step immediately. */
   const afterEdit = () => {
@@ -406,8 +455,9 @@ export const DocTools: React.FC = () => {
     }
     setIsImporting(true);
     try {
-      const { html, kind } = await importFileToHtml(file);
+      const { html, kind, page: importedPage } = await importFileToHtml(file);
       setEditorHtml(html);
+      if (importedPage) setPage(importedPage);
       setFileName(sanitizeFileName(file.name.replace(/\.[^.]+$/, "")) || fileName);
       setDocInfo(kind === "docx" ? tr("File .docx berhasil diimpor. Ctrl+Z untuk membatalkan.") : tr("File {0} berhasil diimpor. Ctrl+Z untuk membatalkan.", `.${kind}`), "success");
     } catch (e) {
@@ -419,7 +469,7 @@ export const DocTools: React.FC = () => {
 
   const saveSnapshot = () => {
     if (!editorRef.current) return;
-    setSnapshot(editorRef.current.innerHTML);
+    setSnapshot(cleanEditorHtml(editorRef.current));
     setSnapshotLabel(fileName);
     setDocInfo(tr("Snapshot disimpan."));
   };
@@ -496,8 +546,6 @@ export const DocTools: React.FC = () => {
     }
   };
 
-  const pagePx = Math.round((pageDimsPt(page).w / 72) * 96);
-  const pageHpx = Math.round((pageDimsPt(page).h / 72) * 96);
   const setMargin = (k: keyof PageSetup["margins"], v: number) => setPage((p) => normalizePageSetup({ ...p, margins: { ...p.margins, [k]: v } }));
   const marginPreset = (cm: number) => setPage((p) => ({ ...p, margins: { top: cm, right: cm, bottom: cm, left: cm } }));
 
@@ -561,6 +609,7 @@ export const DocTools: React.FC = () => {
     if (!html) return; // teks polos: perilaku bawaan
     e.preventDefault();
     const doc = new DOMParser().parseFromString(sanitizeEditorHtml(html.replace(/<!--[\s\S]*?-->/g, "")), "text/html");
+    doc.body.querySelectorAll("[data-autobreak], .gp-pgend").forEach((n) => n.remove());
     doc.body.querySelectorAll("*").forEach((n) => {
       n.removeAttribute("class");
       n.removeAttribute("id");
@@ -598,7 +647,7 @@ export const DocTools: React.FC = () => {
       <div className="grid lg:grid-cols-[1fr_280px] gap-6 items-start">
       {/* Editor */}
       <div className="space-y-4">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-clip">
           <div className="flex items-center justify-between gap-3 px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
             <div className="flex items-center gap-2 min-w-0">
               <FileText className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
@@ -749,65 +798,116 @@ export const DocTools: React.FC = () => {
             </div>
           </div>
 
+          <div className="sticky top-16 z-30 bg-white dark:bg-slate-900 shadow-sm">
           {/* Rich text formatting toolbar */}
           <RichToolbar editorRef={editorRef} onAfterCommand={afterEdit} onUndo={handleUndo} onRedo={handleRedo} canUndo={contentHistory.canUndo} canRedo={contentHistory.canRedo} onNotice={(m) => setDocInfo(m, "warning")} />
 
-          {/* Kertas */}
+          {/* Kertas — lembar-lembar terpisah (WYSIWYG dengan ekspor) */}
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs" role="group" aria-label={tr("Zoom halaman")}>
+            <span className="font-bold text-slate-500 dark:text-slate-400 mr-1">{tr("Zoom")}</span>
+            <button type="button" aria-label={tr("Perkecil")} onClick={() => setZoomMode(Math.max(0.25, Math.round((zoom - 0.1) * 20) / 20))} className={miniBtn}>−</button>
+            <span className="min-w-[3rem] text-center font-bold text-slate-700 dark:text-slate-200" aria-live="polite">{Math.round(zoom * 100)}%</span>
+            <button type="button" aria-label={tr("Perbesar")} onClick={() => setZoomMode(Math.min(2, Math.round((zoom + 0.1) * 20) / 20))} className={miniBtn}>+</button>
+            <button type="button" onClick={() => setZoomMode(1)} className={cn(miniBtn, zoomMode === 1 && "ring-2 ring-indigo-400")}>100%</button>
+            <button type="button" onClick={() => setZoomMode("fit")} className={cn(miniBtn, zoomMode === "fit" && "ring-2 ring-indigo-400")}>{tr("Lebar halaman")}</button>
+            <button type="button" onClick={() => setZoomMode("auto")} className={cn(miniBtn, zoomMode === "auto" && "ring-2 ring-indigo-400")}>{tr("Otomatis")}</button>
+            <span className="ml-auto font-semibold text-slate-500 dark:text-slate-400">{hasContent ? pageCount : 1} {tr("halaman")}</span>
+          </div>
+          </div>
           <div
-            className={cn("bg-slate-200/70 dark:bg-slate-950/60 p-2 sm:p-5 overflow-x-auto transition-colors", dropping && "ring-2 ring-indigo-400 ring-inset")}
+            ref={deskRef}
+            className={cn("gp-desk p-2 sm:p-5 overflow-x-auto transition-colors", dropping && "ring-2 ring-indigo-400 ring-inset")}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); setDropping(true); } }}
             onDragLeave={() => setDropping(false)}
             onDrop={handleDrop}
           >
             <div
               ref={editorWrapRef}
-              className="relative mx-auto bg-white dark:bg-slate-900 shadow-lg ring-1 ring-slate-300/70 dark:ring-slate-700"
-              style={{ width: `min(100%, ${pagePx}px)`, minHeight: `min(${pageHpx}px, 70vh)` }}
+              className="relative mx-auto"
+              style={{ width: paperW * zoom, height: Math.max(1, pageCount * (paperH + PAGE_GAP) - PAGE_GAP) * zoom }}
             >
-              <div
-                ref={editorRef}
-                contentEditable
-                suppressContentEditableWarning
-                role="textbox"
-                aria-multiline="true"
-                aria-label={tr("Isi dokumen")}
-                onInput={() => {
-                  syncFromDom();
-                  commitHistory({ continuous: true });
-                }}
-                onBlur={() => {
-                  syncFromDom();
-                  flushContentCommit();
-                }}
-                onKeyDown={handleEditorKeyDown}
-                onClick={handleEditorClick}
-                onPaste={handlePaste}
-                data-placeholder={tr("Mulai menulis di sini, atau gunakan template di atas…")}
-                className={cn(
-                  "gp-doc w-full min-h-[24rem] text-sm text-slate-800 dark:text-slate-100 leading-relaxed focus:outline-none",
-                  "empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 dark:empty:before:text-slate-500"
-                )}
-                style={{
-                  minHeight: `min(${pageHpx - 40}px, 70vh)`,
-                  paddingTop: `min(${(page.margins.top * CM_TO_PX).toFixed(0)}px, 9vw)`,
-                  paddingBottom: `min(${(page.margins.bottom * CM_TO_PX).toFixed(0)}px, 9vw)`,
-                  paddingLeft: `min(${(page.margins.left * CM_TO_PX).toFixed(0)}px, 9vw)`,
-                  paddingRight: `min(${(page.margins.right * CM_TO_PX).toFixed(0)}px, 9vw)`,
-                }}
-              />
+              <div className="absolute left-0 top-0" style={{ width: paperW, transform: `scale(${zoom})`, transformOrigin: "top left" }}>
+                <div
+                  ref={editorRef}
+                  contentEditable
+                  suppressContentEditableWarning
+                  role="textbox"
+                  aria-multiline="true"
+                  aria-label={tr("Isi dokumen")}
+                  spellCheck
+                  onInput={() => {
+                    syncFromDom();
+                    commitHistory({ continuous: true });
+                  }}
+                  onCompositionStart={() => { composingRef.current = true; }}
+                  onCompositionEnd={() => { composingRef.current = false; schedulePaginate(); }}
+                  onBlur={() => {
+                    syncFromDom();
+                    flushContentCommit();
+                  }}
+                  onKeyDown={handleEditorKeyDown}
+                  onClick={(e) => {
+                    const t = e.target as HTMLElement;
+                    if (t.classList?.contains("gp-pgend") || t.closest?.("[data-autobreak]")) {
+                      // klik di area kosong bawah halaman terakhir → kursor ke akhir dokumen
+                      const el = editorRef.current;
+                      const blocks = Array.from(el?.children ?? []).filter((c) => !c.hasAttribute("data-autobreak") && !c.classList.contains("gp-pgend"));
+                      const last = blocks[blocks.length - 1] as HTMLElement | undefined;
+                      if (last) {
+                        const r = document.createRange();
+                        r.selectNodeContents(last);
+                        r.collapse(false);
+                        const sel = window.getSelection();
+                        sel?.removeAllRanges();
+                        sel?.addRange(r);
+                        el?.focus();
+                      }
+                    }
+                    handleEditorClick(e);
+                  }}
+                  onPaste={handlePaste}
+                  data-placeholder={tr("Mulai menulis di sini, atau gunakan template di atas…")}
+                  className={cn(
+                    "gp-doc relative text-slate-800 dark:text-slate-100 focus:outline-none",
+                    "empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 dark:empty:before:text-slate-500"
+                  )}
+                  style={{
+                    width: paperW,
+                    minHeight: paperH,
+                    boxSizing: "border-box",
+                    paddingTop: page.margins.top * CM_TO_PX,
+                    paddingBottom: 0,
+                    paddingLeft: page.margins.left * CM_TO_PX,
+                    paddingRight: page.margins.right * CM_TO_PX,
+                    backgroundImage: `repeating-linear-gradient(to bottom, var(--gp-paper) 0, var(--gp-paper) ${paperH}px, var(--gp-desk) ${paperH}px, var(--gp-desk) ${paperH + PAGE_GAP}px)`,
+                  }}
+                />
+                {/* header / footer / nomor halaman pada tiap lembar */}
+                <div className="absolute inset-0 pointer-events-none select-none" aria-hidden="true">
+                  {Array.from({ length: Math.min(pageCount, 500) }, (_, k) => {
+                    const top = k * (paperH + PAGE_GAP);
+                    const num = page.pageNumbers === "number" ? String(k + 1) : page.pageNumbers === "of" ? `${tr("Halaman")} ${k + 1} ${tr("dari")} ${pageCount}` : "";
+                    const fill = (t: string) => t.replace(/\{(halaman|page)\}/gi, String(k + 1)).replace(/\{(total|pages)\}/gi, String(pageCount));
+                    const txt = "absolute text-[12px] text-slate-500 dark:text-slate-400 whitespace-nowrap";
+                    const pos = page.pageNumberAlign === "left" ? { left: page.margins.left * CM_TO_PX } : page.pageNumberAlign === "right" ? { right: page.margins.right * CM_TO_PX } : { left: "50%", transform: "translateX(-50%)" };
+                    const fy = Math.max(14, page.margins.bottom * CM_TO_PX * 0.5);
+                    return (
+                      <React.Fragment key={k}>
+                        {page.header.trim() && <span className={txt} style={{ top: top + Math.max(10, page.margins.top * CM_TO_PX * 0.45), left: page.margins.left * CM_TO_PX }}>{fill(page.header)}</span>}
+                        {page.footer.trim() && <span className={txt} style={{ top: top + paperH - fy - (num ? 18 : 6), left: page.margins.left * CM_TO_PX }}>{fill(page.footer)}</span>}
+                        {num && <span className={txt} style={{ top: top + paperH - fy, ...pos }}>{num}</span>}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
               {selectedImg && editorWrapRef.current && (
                 <div data-image-inspector>
-                  <ImageInspector
-                    containerRef={editorWrapRef}
-                    img={selectedImg}
-                    onChanged={afterEdit}
-                    onDeselect={() => setSelectedImg(null)}
-                  />
+                  <ImageInspector containerRef={editorWrapRef} img={selectedImg} scale={zoom} onChanged={afterEdit} onDeselect={() => setSelectedImg(null)} />
                 </div>
               )}
             </div>
           </div>
-
         </div>
 
         {/* Export buttons */}

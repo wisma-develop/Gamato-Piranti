@@ -1,7 +1,7 @@
 // Ekspor .pptx asli (OOXML) dari model Slide Studio: teks (font, ukuran, tebal/miring/garis bawah, warna, rata),
 // bentuk, garis, gambar, latar, dan catatan pembicara. 1 unit slide = 1 pt (960×540 pt = 13,33×7,5 inci).
 import JSZip from "jszip";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, preloadDeckImages, type Deck, type Slide, type SlideElement } from "./slideModel";
+import { SLIDE_HEIGHT, SLIDE_WIDTH, preloadDeckImages, tableRowHeight, TABLE_PAD, type Deck, type Slide, type SlideElement, type TableElement } from "./slideModel";
 
 const EMU = 12700;
 const e = (n: number) => Math.round(n * EMU);
@@ -23,6 +23,79 @@ const xfrm = (el: SlideElement) => {
   const g = geom(el);
   return `<a:xfrm${g.flipH ? ' flipH="1"' : ""}${g.flipV ? ' flipV="1"' : ""}><a:off x="${e(g.x)}" y="${e(g.y)}"/><a:ext cx="${Math.max(1, e(g.w))}" cy="${Math.max(1, e(g.h))}"/></a:xfrm>`;
 };
+
+function tableXml(el: TableElement, nid: number): string {
+  const rh = tableRowHeight(el.fontSize);
+  const cols = el.rows[0]?.length ?? 1;
+  const cw = Math.round(el.width / cols);
+  const border = (c: string) => ["lnL", "lnR", "lnT", "lnB"].map((t) => `<a:${t} w="12700"><a:solidFill><a:srgbClr val="${hex(c, "CBD5E1")}"/></a:solidFill></a:${t}>`).join("");
+  const rows = el.rows
+    .map((row, r) => {
+      const head = el.header && r === 0;
+      const fill = head ? hex(el.headerBg, "4F46E5") : el.zebra && r % 2 === 0 ? "F1F5F9" : "FFFFFF";
+      const color = head ? hex(el.headerColor, "FFFFFF") : hex(el.color, "0F172A");
+      const cells = row
+        .map(
+          (cell) =>
+            `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="id-ID" sz="${Math.round(el.fontSize * 100)}"${head ? ' b="1"' : ""} dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${esc(el.fontFamily || "Arial")}"/></a:rPr><a:t>${esc(cell)}</a:t></a:r></a:p></a:txBody><a:tcPr marL="${e(TABLE_PAD)}" marR="${e(TABLE_PAD)}" marT="0" marB="0" anchor="ctr">${border(el.borderColor)}<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`
+        )
+        .join("");
+      return `<a:tr h="${e(rh)}">${cells}</a:tr>`;
+    })
+    .join("");
+  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${nid}" name="Tabel ${nid}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${e(el.x)}" y="${e(el.y)}"/><a:ext cx="${e(cw * cols)}" cy="${e(rh * el.rows.length)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="${el.header ? 1 : 0}" bandRow="0"/><a:tblGrid>${Array.from({ length: cols }, () => `<a:gridCol w="${e(cw)}"/>`).join("")}</a:tblGrid>${rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+}
+
+const TRANSITION_XML: Record<string, string> = {
+  fade: "<p:fade/>",
+  slideLeft: '<p:cover dir="l"/>',
+  slideUp: '<p:cover dir="u"/>',
+  push: '<p:push dir="l"/>',
+  zoom: '<p:zoom dir="in"/>',
+  wipe: '<p:wipe dir="r"/>',
+};
+
+/** Animasi masuk → <p:timing>. Muncul/Pudar/Sapu diekspor persis; efek "masuk dari…" dan Zoom diekspor sebagai Pudar (preset lain butuh kurva gerak khusus). */
+function timingXml(slide: Slide, ids: Map<string, number>): string {
+  const anims = slide.elements.filter((el) => el.anim && el.anim.type !== "none" && ids.has(el.id));
+  if (!anims.length) return "";
+  let ctn = 3;
+  const next = () => ctn++;
+  const effect = (el: SlideElement, nodeType: string, delay: number) => {
+    const a = el.anim!;
+    const spid = ids.get(el.id)!;
+    const dur = a.type === "appear" ? 1 : a.duration ?? 500;
+    const preset = a.type === "appear" ? 1 : a.type === "wipe" ? 22 : 10;
+    const sub = a.type === "wipe" ? 8 : 0;
+    const filter = a.type === "wipe" ? "wipe(left)" : "fade";
+    const tgt = `<p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl>`;
+    const set = `<p:set><p:cBhvr><p:cTn id="${next()}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`;
+    const eff = a.type === "appear" ? "" : `<p:animEffect transition="in" filter="${filter}"><p:cBhvr><p:cTn id="${next()}" dur="${dur}"/>${tgt}</p:cBhvr></p:animEffect>`;
+    return `<p:par><p:cTn id="${next()}" presetID="${preset}" presetClass="entr" presetSubtype="${sub}" fill="hold" grpId="0" nodeType="${nodeType}"><p:stCondLst><p:cond delay="${delay}"/></p:stCondLst><p:childTnLst>${set}${eff}</p:childTnLst></p:cTn></p:par>`;
+  };
+  // kelompokkan: klik → langkah; afterPrev → blok dalam langkah dengan delay kumulatif
+  const steps: { inner: { delay: number; items: string[] }[] }[] = [];
+  let lastStart = 0, lastDur = 0;
+  anims.forEach((el, i) => {
+    const a = el.anim!;
+    const dur = a.type === "appear" ? 1 : a.duration ?? 500;
+    if (a.trigger === "click" || !steps.length) {
+      steps.push({ inner: [{ delay: 0, items: [] }] });
+      lastStart = 0;
+    } else if (a.trigger === "afterPrev") lastStart += lastDur;
+    const step = steps[steps.length - 1];
+    const node = a.trigger === "click" || i === 0 ? "clickEffect" : a.trigger === "afterPrev" ? "afterEffect" : "withEffect";
+    let blk = step.inner.find((b) => b.delay === lastStart);
+    if (!blk) { blk = { delay: lastStart, items: [] }; step.inner.push(blk); }
+    blk.items.push(effect(el, node, 0));
+    lastDur = dur;
+  });
+  const body = steps
+    .map((st) => `<p:par><p:cTn id="${next()}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst>${st.inner.map((b) => `<p:par><p:cTn id="${next()}" fill="hold"><p:stCondLst><p:cond delay="${b.delay}"/></p:stCondLst><p:childTnLst>${b.items.join("")}</p:childTnLst></p:cTn></p:par>`).join("")}</p:childTnLst></p:cTn></p:par>`)
+    .join("");
+  const bld = anims.filter((el) => el.kind === "text" || el.kind === "shape").map((el) => `<p:bldP spid="${ids.get(el.id)}" grpId="0"${el.kind === "shape" ? ' animBg="1"' : ""}/>`).join("");
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${body}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>${bld ? `<p:bldLst>${bld}</p:bldLst>` : ""}</p:timing>`;
+}
 
 async function toPng(dataUrl: string): Promise<{ bytes: Uint8Array; ext: "png" | "jpeg" }> {
   const toBytes = (u: string) => Uint8Array.from(atob(u.split(",")[1] || ""), (c) => c.charCodeAt(0));
@@ -60,8 +133,10 @@ export async function deckToPptxBlob(deck: Deck): Promise<Blob> {
     const rels: string[] = [`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
     const shapes: string[] = [];
     let id = 2;
+    const idMap = new Map<string, number>();
     for (const el of slide.elements) {
       const nid = id++;
+      idMap.set(el.id, nid);
       if (el.kind === "text") {
         shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${nid}" name="Teks ${nid}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(el)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>${textBody(el)}</p:sp>`);
       } else if (el.kind === "shape") {
@@ -71,6 +146,8 @@ export async function deckToPptxBlob(deck: Deck): Promise<Blob> {
         } else {
           shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${nid}" name="Bentuk ${nid}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(el)}<a:prstGeom prst="${el.shape === "ellipse" ? "ellipse" : "rect"}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${hex(el.fill, "FFFFFF")}"/></a:solidFill>${stroke}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="id-ID"/></a:p></p:txBody></p:sp>`);
         }
+      } else if (el.kind === "table") {
+        shapes.push(tableXml(el, nid));
       } else if (el.kind === "image") {
         try {
           const { bytes, ext } = await toPng(el.src);
@@ -85,7 +162,7 @@ export async function deckToPptxBlob(deck: Deck): Promise<Blob> {
       }
     }
     if ((slide.notes ?? "").trim()) rels.push(`<Relationship Id="rId${rels.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${si + 1}.xml"/>`);
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `${XML}<p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background, "FFFFFF")}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes.join("")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `${XML}<p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${hex(slide.background, "FFFFFF")}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes.join("")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${slide.transition && TRANSITION_XML[slide.transition.type] ? `<p:transition spd="${(slide.transition.duration ?? 600) <= 400 ? "fast" : (slide.transition.duration ?? 600) >= 1000 ? "slow" : "med"}">${TRANSITION_XML[slide.transition.type]}</p:transition>` : ""}${timingXml(slide, idMap)}</p:sld>`);
     zip.file(`ppt/slides/_rels/slide${si + 1}.xml.rels`, `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join("")}</Relationships>`);
     if ((slide.notes ?? "").trim()) {
       const paras = (slide.notes ?? "").split("\n").map((l) => `<a:p><a:r><a:rPr lang="id-ID"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join("");

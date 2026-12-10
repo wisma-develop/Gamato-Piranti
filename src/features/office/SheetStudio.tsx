@@ -20,8 +20,18 @@ import {
   sheetToCsv,
   type CellFormat,
   type SheetData,
+  type CellRange,
+  type CondRule,
+  type ChartDef,
+  type ChartType,
 } from "./sheet/sheetModel";
+
+const MAX_ROWS = 50000;
+const VIRTUAL_THRESHOLD = 120;
+const OVERSCAN = 12;
 import { parseCellAddr } from "./sheet/formulaEngine";
+import { CondPanel, ChartPanel } from "./sheet/SheetPanels";
+import { adjustRangeForOp, computeCondStats, condOutcomeFor } from "./sheet/condFormat";
 import { sheetToXlsxBlob } from "./sheet/exportXlsx";
 import { sheetToPdfBlob } from "./sheet/exportPdf";
 import { SheetToolbar } from "./sheet/SheetToolbar";
@@ -228,7 +238,11 @@ export const SheetStudio: React.FC = () => {
             }
             colWidths = moved;
           }
-          return { ...sh, cells: next, rowCount, colCount, colWidths };
+          const adjAll = (rg: CellRange) => adjustRangeForOp(rg, op);
+          const merges = (sh.merges ?? []).map(adjAll).filter((m): m is CellRange => !!m);
+          const condRules = (sh.condRules ?? []).map((r) => { const a = adjAll(r.range); return a ? { ...r, range: a } : null; }).filter((r): r is CondRule => !!r);
+          const charts = (sh.charts ?? []).map((c) => { const a = adjAll(c.range); return a ? { ...c, range: a } : null; }).filter((c): c is ChartDef => !!c);
+          return { ...sh, cells: next, rowCount, colCount, colWidths, merges: merges.length ? merges : undefined, condRules: condRules.length ? condRules : undefined, charts: charts.length ? charts : undefined };
         })
       );
     },
@@ -309,6 +323,7 @@ export const SheetStudio: React.FC = () => {
         if (maxR < 1) { setInfo(tr("Tidak ada data untuk diurutkan.")); return; }
         r1 = 0; r2 = maxR; c1 = 0; c2 = maxC;
       }
+      if ((activeSheet.merges ?? []).some((m) => m.r1 <= r2 && m.r2 >= r1 && m.c1 <= c2 && m.c2 >= c1)) { setInfo(tr("Tidak bisa mengurutkan area yang berisi sel gabungan.")); return; }
       const isNum = (v: unknown) => typeof v === "number";
       const rowVals = (r: number) => Array.from({ length: c2 - c1 + 1 }, (_, i) => values[cellKey({ row: r, col: c1 + i })] ?? null);
       const first = rowVals(r1), second = r2 > r1 ? rowVals(r1 + 1) : [];
@@ -375,6 +390,45 @@ export const SheetStudio: React.FC = () => {
     },
     [selection, mutateActiveSheet]
   );
+
+  // ─── Gabung sel ───
+  const selRange = (): CellRange => { const n = normalizeRange(selection); return { r1: n.r1, c1: n.c1, r2: n.r2, c2: n.c2 }; };
+  const intersects = (a: CellRange, b: CellRange) => a.r1 <= b.r2 && a.r2 >= b.r1 && a.c1 <= b.c2 && a.c2 >= b.c1;
+  const toggleMerge = useCallback(() => {
+    const rg = selRange();
+    const existing = (activeSheet.merges ?? []).filter((m) => intersects(m, rg));
+    const exact = existing.length === 1 && existing[0].r1 === rg.r1 && existing[0].c1 === rg.c1 && existing[0].r2 === rg.r2 && existing[0].c2 === rg.c2;
+    if (exact || (rg.r1 === rg.r2 && rg.c1 === rg.c2 && existing.length)) {
+      mutateActiveSheet((sh) => ({ ...sh, merges: (sh.merges ?? []).filter((m) => !intersects(m, rg)) }));
+      setInfo(tr("Gabungan sel dipisah."));
+      return;
+    }
+    if (rg.r1 === rg.r2 && rg.c1 === rg.c2) { setInfo(tr("Pilih dua sel atau lebih untuk digabung.")); return; }
+    mutateActiveSheet((sh) => {
+      const cells = { ...sh.cells };
+      // seperti Excel: hanya nilai sel kiri-atas yang dipertahankan
+      for (let r = rg.r1; r <= rg.r2; r++) for (let c = rg.c1; c <= rg.c2; c++) if (r !== rg.r1 || c !== rg.c1) { const k = cellKey({ row: r, col: c }); if (cells[k]) cells[k] = { raw: "", format: cells[k].format }; }
+      return { ...sh, cells, merges: [...(sh.merges ?? []).filter((m) => !intersects(m, rg)), rg] };
+    });
+    setSelection({ anchor: { row: rg.r1, col: rg.c1 }, focus: { row: rg.r1, col: rg.c1 } });
+    setInfo(tr("Sel digabung. Hanya nilai sel kiri-atas yang dipertahankan."));
+  }, [selection, activeSheet.merges, mutateActiveSheet]);
+
+  // ─── Format bersyarat & grafik ───
+  const addCondRule = useCallback((r: Omit<CondRule, "id">) => mutateActiveSheet((sh) => ({ ...sh, condRules: [...(sh.condRules ?? []), { ...r, id: `cf${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` }] })), [mutateActiveSheet]);
+  const delCondRule = useCallback((id: string) => mutateActiveSheet((sh) => ({ ...sh, condRules: (sh.condRules ?? []).filter((r) => r.id !== id) })), [mutateActiveSheet]);
+  const addChart = useCallback(
+    (type: ChartType) => {
+      const n = selRange();
+      const rg = n.r1 === n.r2 && n.c1 === n.c2 ? { r1: 0, c1: 0, r2: Math.min(activeSheet.rowCount - 1, 9), c2: Math.min(activeSheet.colCount - 1, 3) } : n;
+      const def: ChartDef = { id: `ch${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, type, title: "", range: rg, header: true, labels: true, legend: true };
+      mutateActiveSheet((sh) => ({ ...sh, charts: [...(sh.charts ?? []), def] }));
+      setChartsOpen(true);
+    },
+    [selection, activeSheet.rowCount, activeSheet.colCount, mutateActiveSheet]
+  );
+  const changeChart = useCallback((id: string, patch: Partial<ChartDef>) => mutateActiveSheet((sh) => ({ ...sh, charts: (sh.charts ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)) }), { commit: false }), [mutateActiveSheet]);
+  const delChart = useCallback((id: string) => mutateActiveSheet((sh) => ({ ...sh, charts: (sh.charts ?? []).filter((c) => c.id !== id) })), [mutateActiveSheet]);
 
   // Cari & ganti
   const [findOpen, setFindOpen] = useState(false);
@@ -510,7 +564,7 @@ export const SheetStudio: React.FC = () => {
           setInfo(tr("File kosong atau tidak terbaca."));
           return;
         }
-        const rowCount = Math.min(5000, Math.max(rows.length + 5, 20));
+        const rowCount = Math.min(MAX_ROWS, Math.max(rows.length + 5, 20));
         const colCount = Math.min(200, Math.max(...rows.map((r) => r.length), 10));
         const cells: SheetData["cells"] = {};
         rows.slice(0, rowCount).forEach((row, r) => {
@@ -643,13 +697,15 @@ export const SheetStudio: React.FC = () => {
           }
         });
       });
-      return { ...sheet, cells: nextCells, rowCount: Math.min(maxRow, 5000), colCount: Math.min(maxCol, 200) };
+      return { ...sheet, cells: nextCells, rowCount: Math.min(maxRow, MAX_ROWS), colCount: Math.min(maxCol, 200) };
     });
   }, [selection, mutateActiveSheet]);
 
   // ─── Keyboard navigation ─────────────────────────────────────────────
+  const keyNav = useRef(false);
   const onGridKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      keyNav.current = true;
       if (editingCell) {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -738,7 +794,13 @@ export const SheetStudio: React.FC = () => {
       const move = (dr: number, dc: number, extend: boolean) => {
         e.preventDefault();
         setSelection((prev) => {
-          let target = { row: prev.focus.row + dr, col: prev.focus.col + dc };
+          const curM = mergeAt(prev.focus.row, prev.focus.col);
+          let baseRow = prev.focus.row, baseCol = prev.focus.col;
+          if (curM) { // dari dalam sel gabungan, melangkah dari tepinya
+            if (dr > 0) baseRow = curM.r2; else if (dr < 0) baseRow = curM.r1;
+            if (dc > 0) baseCol = curM.c2; else if (dc < 0) baseCol = curM.c1;
+          }
+          let target = { row: baseRow + dr, col: baseCol + dc };
           if (meta) {
             // Ctrl+Panah: lompat ke tepi blok data (seperti Excel)
             let { row, col } = prev.focus;
@@ -752,7 +814,9 @@ export const SheetStudio: React.FC = () => {
             }
             target = { row, col };
           }
-          const nextFocus = clampAddr(target, activeSheet);
+          let nextFocus = clampAddr(target, activeSheet);
+          const tm = mergeAt(nextFocus.row, nextFocus.col);
+          if (tm && !extend) nextFocus = { row: tm.r1, col: tm.c1 };
           return { anchor: extend ? prev.anchor : nextFocus, focus: nextFocus };
         });
       };
@@ -818,7 +882,6 @@ export const SheetStudio: React.FC = () => {
 
   // ─── Render ──────────────────────────────────────────────────────────
   const colHeaders = useMemo(() => Array.from({ length: activeSheet.colCount }, (_, i) => i), [activeSheet.colCount]);
-  const rowIndices = useMemo(() => Array.from({ length: activeSheet.rowCount }, (_, i) => i), [activeSheet.rowCount]);
 
   const selStats = useMemo(() => {
     const { r1, r2, c1, c2 } = normalizeRange(selection);
@@ -833,6 +896,73 @@ export const SheetStudio: React.FC = () => {
     }
     return { cells, count, sum, avg: count ? sum / count : 0, min: count ? min : 0, max: count ? max : 0 };
   }, [selection, values]);
+
+  // ─── Virtualisasi baris, sel gabungan, format bersyarat ───
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewH, setViewH] = useState(520);
+  const [condOpen, setCondOpen] = useState(false);
+  const [chartsOpen, setChartsOpen] = useState(false);
+  const scrollRaf = useRef(0);
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setViewH(el.clientHeight || 520));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const virtual = activeSheet.rowCount > VIRTUAL_THRESHOLD;
+
+  const mergeInfo = useMemo(() => {
+    const anchors = new Map<string, CellRange>();
+    const covered = new Set<string>();
+    for (const m of activeSheet.merges ?? []) {
+      anchors.set(`${m.r1},${m.c1}`, m);
+      for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(`${r},${c}`);
+    }
+    return { anchors, covered };
+  }, [activeSheet.merges]);
+  const mergeAt = useCallback((r: number, c: number) => (activeSheet.merges ?? []).find((m) => r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) ?? null, [activeSheet.merges]);
+
+  const win = useMemo(() => {
+    if (!virtual) return { start: 0, end: activeSheet.rowCount - 1 };
+    let start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+    let end = Math.min(activeSheet.rowCount - 1, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + OVERSCAN);
+    for (let pass = 0; pass < 3; pass++)
+      for (const m of activeSheet.merges ?? []) {
+        if (m.r2 >= start && m.r1 <= end) { start = Math.min(start, m.r1); end = Math.max(end, m.r2); }
+      }
+    return { start, end };
+  }, [virtual, scrollTop, viewH, activeSheet.rowCount, activeSheet.merges]);
+
+  const rowIndices = useMemo(() => {
+    const out: number[] = [];
+    if (virtual && activeSheet.frozenRow && win.start > 0) out.push(0);
+    for (let r = win.start; r <= win.end; r++) out.push(r);
+    return out;
+  }, [virtual, activeSheet.frozenRow, win]);
+  const spacerCols = activeSheet.colCount + 1;
+  // keyboard: gulirkan agar sel aktif selalu terlihat (grid tervirtualisasi → hitung dari koordinat)
+  useEffect(() => {
+    if (!keyNav.current) return;
+    keyNav.current = false;
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const { row: r, col: c } = selection.focus;
+    const fr = activeSheet.frozenRow ? ROW_HEIGHT : 0;
+    const rowTop = (r + 1) * ROW_HEIGHT, rowBottom = rowTop + ROW_HEIGHT;
+    if (rowTop < el.scrollTop + ROW_HEIGHT + fr) el.scrollTop = Math.max(0, rowTop - ROW_HEIGHT - fr);
+    else if (rowBottom > el.scrollTop + el.clientHeight) el.scrollTop = rowBottom - el.clientHeight;
+    let left = ROW_HEADER_WIDTH;
+    for (let k = 0; k < c; k++) left += colWidthOf(k);
+    const right = left + colWidthOf(c);
+    const fc = activeSheet.frozenCol ? colWidthOf(0) : 0;
+    if (c > 0 && left < el.scrollLeft + ROW_HEADER_WIDTH + fc) el.scrollLeft = Math.max(0, left - ROW_HEADER_WIDTH - fc);
+    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection.focus.row, selection.focus.col]);
+
+  const condRules = activeSheet.condRules ?? [];
+  const condStats = useMemo(() => condRules.map((r) => computeCondStats(r, (row, col) => values[cellKey({ row, col })] ?? null)), [condRules, values]);
 
   const activeRawText = editingCell ? editValue : activeCellData?.raw ?? "";
 
@@ -864,6 +994,11 @@ export const SheetStudio: React.FC = () => {
         frozenRow={!!activeSheet.frozenRow}
         frozenCol={!!activeSheet.frozenCol}
         onFind={() => { setFindOpen(true); setTimeout(() => findInputRef.current?.focus(), 0); }}
+        onMerge={toggleMerge}
+        onCond={() => setCondOpen((v) => !v)}
+        onChart={() => setChartsOpen((v) => !v)}
+        condOpen={condOpen}
+        chartsOpen={chartsOpen}
       />
 
       {findOpen && (
@@ -937,6 +1072,11 @@ export const SheetStudio: React.FC = () => {
         ref={gridWrapRef}
         tabIndex={0}
         onKeyDown={onGridKeyDown}
+        onScroll={(e) => {
+          const t = e.currentTarget.scrollTop;
+          if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+          scrollRaf.current = requestAnimationFrame(() => setScrollTop(t));
+        }}
         onMouseUp={() => setIsSelecting(false)}
         onMouseLeave={() => setIsSelecting(false)}
         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-auto max-h-[65vh] focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
@@ -975,7 +1115,13 @@ export const SheetStudio: React.FC = () => {
           </thead>
           <tbody>
             {rowIndices.map((r) => (
-              <tr key={r}>
+              <React.Fragment key={r}>
+              {virtual && r === win.start && win.start > (activeSheet.frozenRow ? 1 : 0) && (
+                <tr aria-hidden="true">
+                  <td colSpan={spacerCols} style={{ height: (win.start - (activeSheet.frozenRow && win.start > 0 ? 1 : 0)) * ROW_HEIGHT, padding: 0, border: 0 }} />
+                </tr>
+              )}
+              <tr>
                 <th
                   scope="row"
                   className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-400 text-center cursor-pointer"
@@ -985,6 +1131,8 @@ export const SheetStudio: React.FC = () => {
                   {r + 1}
                 </th>
                 {colHeaders.map((c) => {
+                  if (mergeInfo.covered.has(`${r},${c}`)) return null;
+                  const mg = mergeInfo.anchors.get(`${r},${c}`);
                   const addr = { row: r, col: c };
                   const key = cellKey(addr);
                   const cellData = activeSheet.cells[key];
@@ -992,7 +1140,9 @@ export const SheetStudio: React.FC = () => {
                   const isActive = activeAddr.row === r && activeAddr.col === c;
                   const inSel = isInSelection(selection, addr);
                   const isEditing = editingCell && editingCell.row === r && editingCell.col === c;
-                  const fmt = cellData?.format;
+                  const baseFmt = cellData?.format;
+                  const co = condRules.length ? condOutcomeFor(condRules, condStats, r, c, val) : null;
+                  const fmt = co ? { ...baseFmt, ...(co.bg ? { bg: co.bg } : {}), ...(co.color ? { color: co.color } : {}), ...(co.bold ? { bold: true } : {}) } : baseFmt;
                   const err = isErrorValue(val);
                   const fr = !!activeSheet.frozenRow && r === 0;
                   const fc = !!activeSheet.frozenCol && c === 0;
@@ -1000,7 +1150,10 @@ export const SheetStudio: React.FC = () => {
                   return (
                     <td
                       key={c}
+                      rowSpan={mg ? mg.r2 - mg.r1 + 1 : undefined}
+                      colSpan={mg ? mg.c2 - mg.c1 + 1 : undefined}
                       onMouseDown={() => {
+                        keyNav.current = false;
                         setIsSelecting(true);
                         setSelection({ anchor: addr, focus: addr });
                         if (editingCell && (editingCell.row !== r || editingCell.col !== c)) commitEdit(editingCell, editValue);
@@ -1015,7 +1168,7 @@ export const SheetStudio: React.FC = () => {
                         isActive && "outline outline-2 outline-indigo-500 z-[1]"
                       )}
                       style={{
-                        width: colWidthOf(c),
+                        width: mg ? Array.from({ length: mg.c2 - mg.c1 + 1 }, (_, k) => colWidthOf(mg.c1 + k)).reduce((a, b) => a + b, 0) : colWidthOf(c),
                         height: ROW_HEIGHT,
                         backgroundColor: !inSel ? fmt?.bg ?? (frozenHere ? "var(--gp-sheet-bg, #fff)" : undefined) : undefined,
                         ...(frozenHere ? { position: "sticky" as const, top: fr ? ROW_HEIGHT : undefined, left: fc ? ROW_HEADER_WIDTH : undefined, zIndex: fr && fc ? 24 : fr ? 22 : 8 } : {}),
@@ -1050,7 +1203,10 @@ export const SheetStudio: React.FC = () => {
                             fmt?.align === "right" && "justify-end",
                             err && "text-red-600 dark:text-red-400 font-semibold"
                           )}
-                          style={{ color: !err ? fmt?.color : undefined }}
+                          style={{
+                            color: !err ? fmt?.color : undefined,
+                            ...(co?.bar ? { background: `linear-gradient(to right, ${co.bar.color}99 ${Math.round(co.bar.pct * 100)}%, transparent ${Math.round(co.bar.pct * 100)}%)` } : {}),
+                          }}
                         >
                           {formatCellValue(val, fmt)}
                         </div>
@@ -1059,10 +1215,19 @@ export const SheetStudio: React.FC = () => {
                   );
                 })}
               </tr>
+              </React.Fragment>
             ))}
+            {virtual && win.end < activeSheet.rowCount - 1 && (
+              <tr aria-hidden="true">
+                <td colSpan={spacerCols} style={{ height: (activeSheet.rowCount - 1 - win.end) * ROW_HEIGHT, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
+
+      {condOpen && <CondPanel rules={condRules} selection={{ r1: normalizeRange(selection).r1, c1: normalizeRange(selection).c1, r2: normalizeRange(selection).r2, c2: normalizeRange(selection).c2 }} onAdd={addCondRule} onDelete={delCondRule} onClose={() => setCondOpen(false)} />}
+      {chartsOpen && <ChartPanel charts={activeSheet.charts ?? []} valueAt={(row, col) => values[cellKey({ row, col })] ?? null} onAdd={addChart} onChange={changeChart} onDelete={delChart} />}
 
       {/* Bilah status: ringkasan sel terpilih */}
       {selStats && (

@@ -91,6 +91,9 @@ const PRINT_CSS = (page: PageSetup) => {
 /** Mengubah isi editor menjadi dokumen HTML mandiri (aman: disanitasi, tanpa skrip). */
 export function buildHtmlDocument(editor: HTMLElement, title: string, page: PageSetup, forPrint = false): string {
   const clone = editor.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("[data-autobreak], .gp-pgend").forEach((e) => e.remove());
+  clone.normalize();
+  clone.querySelectorAll("[data-pgtop]").forEach((e) => e.removeAttribute("data-pgtop"));
   clone.querySelectorAll("[data-pagebreak]").forEach((e) => { e.removeAttribute("contenteditable"); e.textContent = ""; });
   const body = sanitizeEditorHtml(clone.innerHTML);
   const hdr = page.header.trim() ? `<div class="gp-hf gp-hd">${escapeHtml(page.header.replace(/\{[a-z]+\}/gi, ""))}</div>` : "";

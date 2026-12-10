@@ -17,6 +17,8 @@ interface ImageInspectorProps {
   img: HTMLImageElement;
   onChanged: () => void; // called after any mutation so DocTools can re-sync stats/history
   onDeselect: () => void;
+  /** skala tampilan editor (zoom) — gerakan mouse (px layar) dikonversi ke px dokumen */
+  scale?: number;
 }
 
 const ALIGN_OPTIONS: { value: ImageAlignValue; label: string; icon: React.ReactNode }[] = [
@@ -47,7 +49,7 @@ function getRectRelativeTo(el: HTMLElement, containerEl: HTMLElement): Rect {
  * for the .docx/.pdf export — no separate "preview vs export" model to fall
  * out of sync.
  */
-export const ImageInspector: React.FC<ImageInspectorProps> = ({ containerRef, img, onChanged, onDeselect }) => {
+export const ImageInspector: React.FC<ImageInspectorProps> = ({ containerRef, img, onChanged, onDeselect, scale = 1 }) => {
   const [rect, setRect] = useState<Rect | null>(null);
   const [cropMode, setCropMode] = useState(false);
   const [crop, setCrop] = useState({ x: 0.05, y: 0.05, w: 0.9, h: 0.9 });
@@ -157,13 +159,13 @@ export const ImageInspector: React.FC<ImageInspectorProps> = ({ containerRef, im
   const startResize = (corner: string) => (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const w = img.getBoundingClientRect().width;
-    const h = img.getBoundingClientRect().height;
+    const w = img.getBoundingClientRect().width / scale;
+    const h = img.getBoundingClientRect().height / scale;
     dragState.current = { mode: corner, startX: e.clientX, startY: e.clientY, startW: w, startH: h, aspect: w / h || 1 };
     const onMove = (ev: PointerEvent) => {
       const ds = dragState.current;
       if (!ds) return;
-      const dx = ev.clientX - ds.startX;
+      const dx = (ev.clientX - ds.startX) / scale;
       const sign = ds.mode.includes("e") ? 1 : -1;
       let newW = Math.max(40, ds.startW + dx * sign);
       const newH = newW / ds.aspect;

@@ -17,6 +17,8 @@ export interface RunModel {
   fontSizePx?: number;
   /** nama font CSS pertama, mis. "Georgia" / "Times New Roman" */
   fontFamily?: string;
+  /** penanda pemisah halaman otomatis (dari paginasi editor) — bukan teks */
+  pageBreak?: boolean;
   sub?: boolean;
   sup?: boolean;
   link?: string;
@@ -53,9 +55,11 @@ export interface TableBlockModel {
   rows: TableCellModel[][];
   /** pecahan lebar kolom (jumlah = 1) bila diketahui */
   colWidths?: number[];
+  /** indeks baris yang diawali pemisah halaman otomatis (dari paginasi editor) */
+  rowBreaks?: number[];
 }
 /** Superset dari BlockModel — dipakai Doc Studio (tabel, garis pemisah, pemisah halaman). */
-export type DocBlock = BlockModel | TableBlockModel | { kind: "hr" } | { kind: "pagebreak" };
+export type DocBlock = BlockModel | TableBlockModel | { kind: "hr" } | { kind: "pagebreak"; auto?: boolean };
 
 function rgbStringToHex(input: string): string | undefined {
   const m = input.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
@@ -175,6 +179,10 @@ function parseInline(
     const el = child as HTMLElement;
     const tag = el.tagName;
 
+    if (el.hasAttribute("data-autobreak")) {
+      runs.push({ text: "", pageBreak: true });
+      return;
+    }
     if (tag === "IMG") {
       const img = el as HTMLImageElement;
       const resolved = resolveImageForExport(img);
@@ -285,6 +293,10 @@ function pushTextBlock(blocks: BlockModel[], el: HTMLElement, extra: Partial<Ext
 function pushList(blocks: BlockModel[], list: HTMLElement, level: number) {
   const listType = list.tagName === "UL" ? "bullet" : "number";
   Array.from(list.children).forEach((li) => {
+    if (li.hasAttribute("data-autobreak")) {
+      (blocks as DocBlock[]).push({ kind: "pagebreak", auto: true });
+      return;
+    }
     if (li.tagName !== "LI") {
       if (li.tagName === "UL" || li.tagName === "OL") pushList(blocks, li as HTMLElement, level + 1);
       return;
@@ -314,8 +326,17 @@ function cellBlocks(cell: HTMLElement): BlockModel[] {
 }
 
 function parseTable(table: HTMLElement): TableBlockModel | null {
-  const trs = Array.from(table.querySelectorAll("tr")).filter((tr) => tr.closest("table") === table);
+  const allTrs = Array.from(table.querySelectorAll("tr")).filter((tr) => tr.closest("table") === table);
+  const trs = allTrs.filter((tr) => !tr.hasAttribute("data-autobreak"));
   if (!trs.length) return null;
+  const rowBreaks: number[] = [];
+  {
+    let n = 0;
+    allTrs.forEach((tr) => {
+      if (tr.hasAttribute("data-autobreak")) rowBreaks.push(n);
+      else n++;
+    });
+  }
   const rows: TableCellModel[][] = [];
   let firstRowCells: HTMLElement[] = [];
   trs.forEach((tr, ri) => {
@@ -345,7 +366,7 @@ function parseTable(table: HTMLElement): TableBlockModel | null {
     const total = ws.reduce((a, b) => a + b, 0);
     if (total > 0 && ws.every((w) => w > 0)) colWidths = ws.map((w) => w / total);
   }
-  return { kind: "table", rows, colWidths };
+  return { kind: "table", rows, colWidths, ...(rowBreaks.length ? { rowBreaks } : {}) };
 }
 
 function walkBlocks(parent: HTMLElement, blocks: DocBlock[], inCell = false) {
@@ -359,6 +380,10 @@ function walkBlocks(parent: HTMLElement, blocks: DocBlock[], inCell = false) {
     const el = node as HTMLElement;
     const tag = el.tagName;
 
+    if (el.hasAttribute("data-autobreak")) {
+      if (!el.classList.contains("gp-pgend")) blocks.push({ kind: "pagebreak", auto: true });
+      return;
+    }
     if (el.hasAttribute("data-pagebreak")) {
       blocks.push({ kind: "pagebreak" });
       return;

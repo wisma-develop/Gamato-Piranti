@@ -45,6 +45,45 @@ export interface SheetData {
   /** bekukan baris pertama / kolom pertama saat menggulir */
   frozenRow?: boolean;
   frozenCol?: boolean;
+  /** sel gabungan (anchor = kiri-atas) */
+  merges?: CellRange[];
+  /** aturan format bersyarat */
+  condRules?: CondRule[];
+  /** grafik */
+  charts?: ChartDef[];
+}
+
+export interface CellRange { r1: number; c1: number; r2: number; c2: number }
+
+export type CondKind =
+  | "gt" | "gte" | "lt" | "lte" | "eq" | "neq" | "between"
+  | "textContains" | "textBegins" | "empty" | "notEmpty" | "duplicate"
+  | "top" | "bottom" | "aboveAvg" | "belowAvg" | "colorScale" | "dataBar";
+
+export interface CondRule {
+  id: string;
+  range: CellRange;
+  kind: CondKind;
+  v1?: string;
+  v2?: string;
+  /** gaya untuk aturan berbasis kondisi */
+  style?: { bg?: string; color?: string; bold?: boolean };
+  /** warna untuk colorScale (min → [mid] → maks) atau dataBar (c1) */
+  colors?: { c1: string; c2?: string; c3?: string };
+}
+
+export type ChartType = "column" | "bar" | "line" | "area" | "pie" | "doughnut" | "scatter";
+export interface ChartDef {
+  id: string;
+  type: ChartType;
+  title: string;
+  range: CellRange;
+  /** baris pertama = nama seri */
+  header: boolean;
+  /** kolom pertama = label kategori */
+  labels: boolean;
+  stacked?: boolean;
+  legend?: boolean;
 }
 
 export const DEFAULT_ROWS = 60;

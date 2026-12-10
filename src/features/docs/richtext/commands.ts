@@ -398,7 +398,7 @@ export function cmdSetBlockStyle(style: BlockStyle, editorRoot: HTMLElement) {
   const targets: HTMLElement[] = [];
   Array.from(editorRoot.children).forEach((child) => {
     if (!(child instanceof HTMLElement) || !range.intersectsNode(child)) return;
-    if (["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE"].includes(child.tagName) && !child.hasAttribute("data-pagebreak")) targets.push(child);
+    if (["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE"].includes(child.tagName) && !child.hasAttribute("data-pagebreak") && !child.hasAttribute("data-autobreak")) targets.push(child);
   });
   if (!targets.length) return;
   let last: HTMLElement | null = null;
@@ -480,7 +480,7 @@ export function cmdIndentBlocks(dir: 1 | -1, editorRoot: HTMLElement) {
       });
       return;
     }
-    if (child.tagName === "TABLE" || child.hasAttribute("data-pagebreak") || child.tagName === "HR") return;
+    if (child.tagName === "TABLE" || child.hasAttribute("data-pagebreak") || child.hasAttribute("data-autobreak") || child.tagName === "HR") return;
     const cur = parseInt(child.style.marginLeft || "0", 10) || 0;
     const next = Math.max(0, Math.min(360, cur + dir * INDENT_STEP));
     if (next) child.style.marginLeft = `${next}px`;
@@ -532,7 +532,7 @@ export function cmdInsertPageBreak(editorRoot: HTMLElement, label: string) {
 }
 
 // ─── Tabel ──────────────────────────────────────────────────────────────────
-const CELL_STYLE = "border:1px solid #94a3b8;padding:6px 8px;vertical-align:top;min-width:48px;";
+const CELL_STYLE = "border:1px solid #94a3b8;padding:6.67px;vertical-align:top;min-width:48px;";
 
 function makeCell(header: boolean): HTMLElement {
   const td = document.createElement(header ? "th" : "td");

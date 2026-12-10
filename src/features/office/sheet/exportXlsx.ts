@@ -8,7 +8,9 @@
 // existing PDF↔Excel converters are completely untouched.
 import JSZip from "jszip";
 import { isErrorValue, type EvalResult } from "./formulaEngine";
-import { computeSheet, type CellFormat, type SheetData } from "./sheetModel";
+import { computeSheet, type CellFormat, type CondRule, type SheetData } from "./sheetModel";
+import { normRange, rangeToLabel } from "./condFormat";
+import { colIndexToLabel } from "./formulaEngine";
 import { tr } from "@/i18n";
 
 function escapeXml(s: string): string {
@@ -82,7 +84,7 @@ function collectStyles(sheets: SheetData[], values: Record<string, EvalResult>[]
   return { keyToIndex, entries };
 }
 
-function buildStylesXml(entries: StyleEntry[]): string {
+function buildStylesXml(entries: StyleEntry[], dxfs: string[] = []): string {
   const fontKeyToIndex = new Map<string, number>();
   const fonts: string[] = [tr("<font><sz val=\"10\"/><name val=\"Calibri\"/></font>")];
   fontKeyToIndex.set("__default__", 0);
@@ -147,6 +149,7 @@ function buildStylesXml(entries: StyleEntry[]): string {
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
 <cellXfs count="${cellXfs.length}">${cellXfs.join("")}</cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+<dxfs count="${dxfs.length}">${dxfs.join("")}</dxfs>
 </styleSheet>`;
 }
 
@@ -170,7 +173,48 @@ function safeSheetNames(sheets: SheetData[]): string[] {
   });
 }
 
-function worksheetXml(sheet: SheetData, values: Record<string, EvalResult>, keyToIndex: Map<string, number>): string {
+const argb = (hex?: string) => (hex && /^#?[0-9a-f]{6}$/i.test(hex) ? `FF${hex.replace("#", "").toUpperCase()}` : undefined);
+
+function dxfXml(style: NonNullable<CondRule["style"]>): string {
+  const font = style.bold || style.color ? `<font>${style.bold ? "<b/>" : ""}${argb(style.color) ? `<color rgb="${argb(style.color)}"/>` : ""}</font>` : "";
+  const fill = argb(style.bg) ? `<fill><patternFill patternType="solid"><fgColor rgb="${argb(style.bg)}"/><bgColor rgb="${argb(style.bg)}"/></patternFill></fill>` : "";
+  return `<dxf>${font}${fill}</dxf>`;
+}
+
+const CF_OP: Record<string, string> = { gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", eq: "equal", neq: "notEqual", between: "between" };
+const cfVal = (v?: string) => (v !== undefined && v.trim() !== "" && !Number.isNaN(Number(v)) ? v.trim() : `"${(v ?? "").replace(/"/g, '""')}"`);
+
+/** Aturan format bersyarat → <conditionalFormatting>; kembalikan juga dxf yang dibutuhkan. */
+function condXml(sheet: SheetData, dxfs: string[], prio: { n: number }): string {
+  return (sheet.condRules ?? [])
+    .map((r) => {
+      const rg = normRange(r.range);
+      const sq = rangeToLabel(rg, colIndexToLabel);
+      const tl = `${colIndexToLabel(rg.c1)}${rg.r1 + 1}`;
+      const p = prio.n++;
+      let dxfId = "";
+      if (r.style) { dxfs.push(dxfXml(r.style)); dxfId = ` dxfId="${dxfs.length - 1}"`; }
+      let rule = "";
+      if (CF_OP[r.kind]) rule = `<cfRule type="cellIs"${dxfId} priority="${p}" operator="${CF_OP[r.kind]}"><formula>${escapeXml(cfVal(r.v1))}</formula>${r.kind === "between" ? `<formula>${escapeXml(cfVal(r.v2))}</formula>` : ""}</cfRule>`;
+      else if (r.kind === "textContains") rule = `<cfRule type="containsText"${dxfId} priority="${p}" operator="containsText" text="${escapeXml(r.v1 ?? "")}"><formula>NOT(ISERROR(SEARCH(${escapeXml(cfVal(r.v1))},${tl})))</formula></cfRule>`;
+      else if (r.kind === "textBegins") rule = `<cfRule type="beginsWith"${dxfId} priority="${p}" operator="beginsWith" text="${escapeXml(r.v1 ?? "")}"><formula>LEFT(${tl},${(r.v1 ?? "").length})=${escapeXml(cfVal(r.v1))}</formula></cfRule>`;
+      else if (r.kind === "empty") rule = `<cfRule type="containsBlanks"${dxfId} priority="${p}"><formula>LEN(TRIM(${tl}))=0</formula></cfRule>`;
+      else if (r.kind === "notEmpty") rule = `<cfRule type="notContainsBlanks"${dxfId} priority="${p}"><formula>LEN(TRIM(${tl}))&gt;0</formula></cfRule>`;
+      else if (r.kind === "duplicate") rule = `<cfRule type="duplicateValues"${dxfId} priority="${p}"/>`;
+      else if (r.kind === "top" || r.kind === "bottom") rule = `<cfRule type="top10"${dxfId} priority="${p}" rank="${Math.max(1, Math.floor(Number(r.v1) || 10))}"${r.kind === "bottom" ? ' bottom="1"' : ""}/>`;
+      else if (r.kind === "aboveAvg" || r.kind === "belowAvg") rule = `<cfRule type="aboveAverage"${dxfId} priority="${p}"${r.kind === "belowAvg" ? ' aboveAverage="0"' : ""}/>`;
+      else if (r.kind === "colorScale") {
+        const c = r.colors ?? { c1: "#ffffff", c3: "#34d399" };
+        rule = c.c2
+          ? `<cfRule type="colorScale" priority="${p}"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="${argb(c.c1)}"/><color rgb="${argb(c.c2)}"/><color rgb="${argb(c.c3 ?? c.c2)}"/></colorScale></cfRule>`
+          : `<cfRule type="colorScale" priority="${p}"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="${argb(c.c1)}"/><color rgb="${argb(c.c3 ?? c.c1)}"/></colorScale></cfRule>`;
+      } else if (r.kind === "dataBar") rule = `<cfRule type="dataBar" priority="${p}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="${argb(r.colors?.c1) ?? "FF60A5FA"}"/></dataBar></cfRule>`;
+      return rule ? `<conditionalFormatting sqref="${sq}">${rule}</conditionalFormatting>` : "";
+    })
+    .join("");
+}
+
+function worksheetXml(sheet: SheetData, values: Record<string, EvalResult>, keyToIndex: Map<string, number>, dxfs: string[], prio: { n: number }): string {
   const rowsXml: string[] = [];
   const rowKeys = new Map<number, { col: number; key: string }[]>();
   for (const key of Object.keys(sheet.cells)) {
@@ -216,6 +260,7 @@ function worksheetXml(sheet: SheetData, values: Record<string, EvalResult>, keyT
   const colWidthsXml = !sheet.colWidths || !Object.keys(sheet.colWidths).length
     ? ""
     : `<cols>${Object.entries(sheet.colWidths).map(([idx, px]) => `<col min="${Number(idx) + 1}" max="${Number(idx) + 1}" width="${Math.max(4, Math.round((px as number) / 7))}" customWidth="1"/>`).join("")}</cols>`;
+  const merges = sheet.merges?.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${rangeToLabel(normRange(m), colIndexToLabel)}"/>`).join("")}</mergeCells>` : "";
   const fr = !!sheet.frozenRow, fc = !!sheet.frozenCol;
   const pane = fr || fc
     ? `<pane${fc ? ' xSplit="1"' : ""}${fr ? ' ySplit="1"' : ""} topLeftCell="${fc ? "B" : "A"}${fr ? "2" : "1"}" activePane="${fr && fc ? "bottomRight" : fr ? "bottomLeft" : "topRight"}" state="frozen"/>`
@@ -226,6 +271,7 @@ function worksheetXml(sheet: SheetData, values: Record<string, EvalResult>, keyT
 <sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>
 ${colWidthsXml}
 <sheetData>${rowsXml.join("")}</sheetData>
+${merges}${condXml(sheet, dxfs, prio)}
 </worksheet>`;
 }
 
@@ -260,7 +306,10 @@ ${sheetOverrides}
 ${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("\n")}
 <Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`);
-  zip.file("xl/styles.xml", buildStylesXml(entries));
-  sheets.forEach((sh, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`, worksheetXml(sh, values[i], keyToIndex)));
+  const dxfs: string[] = [];
+  const prio = { n: 1 };
+  const sheetXmls = sheets.map((sh, i) => worksheetXml(sh, values[i], keyToIndex, dxfs, prio));
+  zip.file("xl/styles.xml", buildStylesXml(entries, dxfs));
+  sheetXmls.forEach((x, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`, x));
   return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }

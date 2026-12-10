@@ -2,7 +2,7 @@ import React from "react";
 import {
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
   Undo2, Redo2, Rows3, Columns3, Trash2, Download, Upload,
-  ChevronDown, ArrowDownAZ, ArrowUpZA, ArrowDownToLine, ArrowRightToLine, Search, Snowflake, Grid2x2, PanelLeft,
+  ChevronDown, TableCellsMerge, PaintBucket, BarChart3, ArrowDownAZ, ArrowUpZA, ArrowDownToLine, ArrowRightToLine, Search, Snowflake, Grid2x2, PanelLeft,
 } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
@@ -63,7 +63,12 @@ export const SheetToolbar: React.FC<{
   frozenRow: boolean;
   frozenCol: boolean;
   onFind: () => void;
-}> = ({ format, onFormat, canUndo, canRedo, onUndo, onRedo, onInsertRow, onInsertCol, onDeleteRow, onDeleteCol, onImportCsv, onExportCsv, onExportXlsx, onExportPdf, onSort, onFill, onBorders, onToggleFreezeRow, onToggleFreezeCol, frozenRow, frozenCol, onFind }) => {
+  onMerge: () => void;
+  onCond: () => void;
+  onChart: () => void;
+  condOpen: boolean;
+  chartsOpen: boolean;
+}> = ({ format, onFormat, canUndo, canRedo, onUndo, onRedo, onInsertRow, onInsertCol, onDeleteRow, onDeleteCol, onImportCsv, onExportCsv, onExportXlsx, onExportPdf, onSort, onFill, onBorders, onToggleFreezeRow, onToggleFreezeCol, frozenRow, frozenCol, onFind, onMerge, onCond, onChart, condOpen, chartsOpen }) => {
   const [borderOpen, setBorderOpen] = React.useState(false);
   const borderRef = React.useRef<HTMLDivElement>(null);
   const borderPopRef = React.useRef<HTMLDivElement | null>(null);
@@ -132,6 +137,15 @@ export const SheetToolbar: React.FC<{
           ))}
         </AnchoredPortal>
       </div>
+      <ToolBtn title={tr("Gabung / pisah sel")} onClick={onMerge}>
+        <TableCellsMerge className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Format bersyarat")} active={condOpen} onClick={onCond}>
+        <PaintBucket className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Grafik")} active={chartsOpen} onClick={onChart}>
+        <BarChart3 className="w-4 h-4" />
+      </ToolBtn>
       <Sep />
       <ToolBtn title={tr("Urutkan A→Z (kolom aktif)")} onClick={() => onSort(true)}>
         <ArrowDownAZ className="w-4 h-4" />

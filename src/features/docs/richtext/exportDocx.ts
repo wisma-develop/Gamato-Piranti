@@ -161,7 +161,7 @@ function buildRun(run: RunModel, d: RunDefaults = {}, linkStyle = false): TextRu
     color,
     highlight: nearestHighlightName(run.highlight) as any,
     size,
-    font: run.fontFamily,
+    font: run.fontFamily ?? "Arial",
   });
 }
 
@@ -214,6 +214,7 @@ function buildTextParagraph(block: Extract<BlockModel, { kind: "text" }>, st: Bu
   if (block.heading) {
     defaults.bold = true;
     defaults.sizePt = HEADING_SIZE_PT[block.heading];
+    defaults.color = "0F172A"; // tanpa ini Word memakai biru bawaan gaya "Heading"
   }
   if (block.quote) {
     defaults.italic = true;
@@ -338,6 +339,7 @@ export async function exportDocxFromBlocks(blocks: DocBlock[], title: string, op
 
   for (const block of blocks) {
     if (block.kind === "pagebreak") {
+      if (block.auto) continue; // Word menata halaman sendiri; hanya pemisah manual yang dipertahankan
       children.push(new Paragraph({ children: [new PageBreak()] }));
       st.inNumbered = false;
       continue;
@@ -383,6 +385,15 @@ export async function exportDocxFromBlocks(blocks: DocBlock[], title: string, op
   const doc = new Document({
     title,
     creator: "Gamato Piranti",
+    // Dasar yang sama dengan editor & PDF: Arial 12 pt, leading 1,35, jarak paragraf 6 pt
+    styles: {
+      default: {
+        document: {
+          run: { font: "Arial", size: 24 },
+          paragraph: { spacing: { after: 120, line: 324, lineRule: "auto" as any } },
+        },
+      },
+    },
     numbering: { config: [{ reference: "gp-num", levels }] },
     sections: [
       {

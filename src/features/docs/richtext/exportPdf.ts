@@ -72,6 +72,8 @@ interface LaidLine {
   height: number;
   maxSize: number;
   last: boolean;
+  /** awali baris ini di halaman baru (penanda paginasi editor) */
+  breakBefore?: boolean;
 }
 interface LaidText {
   type: "text";
@@ -122,6 +124,11 @@ class Engine {
   // penomoran daftar: hitungan per tingkat
   counters: number[] = [];
   inList = false;
+  /** dokumen membawa penanda halaman dari editor → penanda itu otoritatif, selisih kecil metrik font ditoleransi */
+  hasAuto = false;
+  get slack() {
+    return this.hasAuto ? 14 : 0;
+  }
 
   constructor(setup: PageSetup) {
     this.setup = setup;
@@ -158,8 +165,12 @@ class Engine {
     const indent = (block.indentPx ? block.indentPx * 0.75 : 0) + listIndent + (block.quote ? 14 : 0);
     const avail = Math.max(40, width - indent);
 
-    const pieces: (Piece | "BR")[] = [];
+    const pieces: (Piece | "BR" | "PB")[] = [];
     for (const run of block.runs) {
+      if (run.pageBreak) {
+        pieces.push("PB");
+        continue;
+      }
       if (run.text === "\n") {
         pieces.push("BR");
         continue;
@@ -181,6 +192,7 @@ class Engine {
     const lines: LaidLine[] = [];
     let cur: Piece[] = [];
     let curW = 0;
+    let breakNext = false;
     const lh = block.lineHeight && block.lineHeight > 0 ? block.lineHeight : 1;
     const pushLine = (last: boolean) => {
       while (cur.length && cur[cur.length - 1].space) {
@@ -188,13 +200,20 @@ class Engine {
         cur.pop();
       }
       const maxSize = Math.max(baseSize * (cur.length ? 0 : 1), ...cur.map((p) => p.size)) || baseSize;
-      lines.push({ pieces: cur, width: curW, maxSize, height: maxSize * LINE_FACTOR * lh, last });
+      lines.push({ pieces: cur, width: curW, maxSize, height: maxSize * LINE_FACTOR * lh, last, ...(breakNext ? { breakBefore: true } : {}) });
+      breakNext = false;
       cur = [];
       curW = 0;
     };
     for (const p of pieces) {
       if (p === "BR") {
         pushLine(true);
+        continue;
+      }
+      if (p === "PB") {
+        // penanda halaman otomatis: akhiri baris berjalan (bila ada isi) dan mulai baris berikut di halaman baru
+        if (cur.length) pushLine(false);
+        breakNext = true;
         continue;
       }
       if (p.space && cur.length === 0) continue; // spasi di awal baris diabaikan
@@ -362,11 +381,12 @@ class Engine {
   async flowText(it: LaidText) {
     const x0 = this.m.left;
     // Judul tidak boleh sendirian di dasar halaman.
-    if (it.heading && !this.atTop && this.y - (it.spaceBefore + it.lines[0].height + 48) < this.bottom) this.newPage();
+    if (!this.hasAuto && it.heading && !this.atTop && this.y - (it.spaceBefore + it.lines[0].height + 48) < this.bottom) this.newPage();
     if (!this.atTop) this.y -= it.spaceBefore;
     for (let i = 0; i < it.lines.length; i++) {
       const line = it.lines[i];
-      if (this.y - line.height < this.bottom && !this.atTop) this.newPage();
+      if (line.breakBefore && !this.atTop) this.newPage();
+      if (this.y - line.height < this.bottom - this.slack && !this.atTop) this.newPage();
       if (i === 0) await this.drawMarker(it, x0, this.y, line);
       this.drawLine(it, line, x0, this.y, this.contentW, i === 0);
       this.y -= line.height;
@@ -449,7 +469,8 @@ class Engine {
     if (!this.atTop) this.y -= 2;
     for (let ri = 0; ri < prepared.length; ri++) {
       const pr = prepared[ri];
-      if (this.y - pr.h < this.bottom && !this.atTop) {
+      const forced = !!t.rowBreaks?.includes(ri) && ri > 0 && !this.atTop;
+      if (forced || (this.y - pr.h < this.bottom - this.slack && !this.atTop)) {
         this.newPage();
         if (headerRow === 0 && ri > 0) await drawRow(prepared[0]);
       }
@@ -499,6 +520,7 @@ export async function exportPdfFromBlocks(blocks: DocBlock[], title: string, opt
   eng.doc = await PDFDocument.create();
   eng.doc.setTitle(title);
   eng.fonts = new PdfFonts(eng.doc);
+  eng.hasAuto = blocks.some((b) => (b.kind === "pagebreak" && b.auto) || (b.kind === "table" && !!b.rowBreaks?.length) || (b.kind === "text" && b.runs.some((r) => r.pageBreak)));
   eng.newPage();
 
   for (const block of blocks) {

@@ -1,6 +1,7 @@
 import { FONT_FAMILIES, DECK_THEMES, type LayoutKind } from "./slideModel";
 import React from "react";
 import {
+  Table2,
   Type, Square, Circle, Minus, ImagePlus, Bold, Italic,
   AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Trash2,
   BringToFront, SendToBack, Play, Download, Upload, ChevronDown,
@@ -57,6 +58,7 @@ export const SlideToolbar: React.FC<{
   onAlign: (mode: "left" | "centerH" | "right" | "top" | "centerV" | "bottom") => void;
   onDuplicateElement: () => void;
   onExportPptx: () => void;
+  onAddTable: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -81,6 +83,7 @@ export const SlideToolbar: React.FC<{
   onAlign,
   onDuplicateElement,
   onExportPptx,
+  onAddTable,
   canUndo,
   canRedo,
   onUndo,
@@ -120,6 +123,9 @@ export const SlideToolbar: React.FC<{
       </ToolBtn>
       <ToolBtn title={tr("Tambah Garis")} onClick={() => onAddShape("line")}>
         <Minus className="w-4 h-4" />
+      </ToolBtn>
+      <ToolBtn title={tr("Tambah Tabel")} onClick={onAddTable}>
+        <Table2 className="w-4 h-4" />
       </ToolBtn>
       <ToolBtn title={tr("Tambah Gambar")} onClick={() => imageInputRef.current?.click()}>
         <ImagePlus className="w-4 h-4" />

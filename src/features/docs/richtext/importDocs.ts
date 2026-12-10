@@ -2,6 +2,7 @@
 // Hasilnya HTML yang disanitasi sebelum dimasukkan ke editor.
 import JSZip from "jszip";
 import { sanitizeEditorHtml } from "@/lib/sanitizeHtml";
+import { normalizePageSetup, PAPER_PT, type PageSetup } from "./pageSetup";
 import { tr } from "@/i18n";
 
 export function escapeHtml(s: string): string {
@@ -26,7 +27,7 @@ function mdInline(src: string): string {
   return s;
 }
 
-const CELL = "border:1px solid #94a3b8;padding:6px 8px;vertical-align:top;min-width:48px;";
+const CELL = "border:1px solid #94a3b8;padding:6.67px;vertical-align:top;min-width:48px;";
 
 export function markdownToHtml(md: string): string {
   const lines = md.replace(/\r\n?/g, "\n").split("\n");
@@ -110,7 +111,7 @@ function mimeOf(path: string): string {
   return e === "png" ? "image/png" : e === "gif" ? "image/gif" : e === "webp" ? "image/webp" : e === "svg" ? "image/svg+xml" : "image/jpeg";
 }
 
-export async function docxToHtml(file: File): Promise<string> {
+export async function docxToHtml(file: File): Promise<{ html: string; page?: PageSetup }> {
   const zip = await JSZip.loadAsync(file);
   const docXml = await zip.file("word/document.xml")?.async("text");
   if (!docXml) throw new Error(tr("Bukan file .docx yang valid."));
@@ -143,12 +144,19 @@ export async function docxToHtml(file: File): Promise<string> {
   }
   // gaya heading (styleId → level) dari styles.xml
   const headingStyle = new Map<string, number>();
+  // penomoran yang ditetapkan lewat gaya paragraf (mis. "List Bullet", "List Number") — tanpa numPr di paragraf
+  const styleNum = new Map<string, { numId: string; ilvl: string | null }>();
+  const styleBase = new Map<string, string>();
   const stXml = await zip.file("word/styles.xml")?.async("text");
   if (stXml) {
     const sd = new DOMParser().parseFromString(stXml, "application/xml");
     wEls(sd, "style").forEach((s) => {
       const id = wAttr(s, "styleId") || "";
       const nm = (wAttr(wChild(s, "name"), "val") || "").toLowerCase();
+      const sNum = wChild(wChild(s, "pPr"), "numPr");
+      if (sNum) styleNum.set(id, { numId: wAttr(wChild(sNum, "numId"), "val") || "", ilvl: wAttr(wChild(sNum, "ilvl"), "val") });
+      const based = wAttr(wChild(s, "basedOn"), "val");
+      if (based) styleBase.set(id, based);
       const m = /^heading\s*(\d)$/.exec(nm);
       if (m) headingStyle.set(id, Math.min(4, parseInt(m[1], 10)));
       else if (nm === "title") headingStyle.set(id, 1);
@@ -258,7 +266,23 @@ export async function docxToHtml(file: File): Promise<string> {
     if (line && (!rule || rule === "auto")) css.push(`line-height:${Math.round((parseInt(line, 10) / 240) * 100) / 100}`);
     const after = wAttr(wChild(pPr, "spacing"), "after");
     if (after) css.push(`margin-bottom:${Math.round((parseInt(after, 10) / 20) * (96 / 72))}px`);
-    const numPr = wChild(pPr, "numPr");
+    let numPr = wChild(pPr, "numPr");
+    // penomoran dari gaya (ikuti rantai basedOn); "List Bullet 2/3" = tingkat 2/3
+    let styleLevel: string | null = null;
+    if (!numPr && styleId) {
+      let sid: string | undefined = styleId;
+      for (let g = 0; sid && g < 6; g++) {
+        const sn = styleNum.get(sid);
+        if (sn && sn.numId) {
+          const lm = /(\d)$/.exec(styleId);
+          styleLevel = sn.ilvl ?? (lm && /list/i.test(styleId) ? String(Math.max(0, parseInt(lm[1], 10) - 1)) : "0");
+          const fake = new DOMParser().parseFromString(`<w:numPr xmlns:w="${W}"><w:ilvl w:val="${styleLevel}"/><w:numId w:val="${sn.numId}"/></w:numPr>`, "application/xml").documentElement;
+          numPr = fake;
+          break;
+        }
+        sid = styleBase.get(sid);
+      }
+    }
     const pb = pageBreakBefore ? '<div data-pagebreak="1" contenteditable="false" class="gp-pagebreak"></div>' : "";
     if (numPr && !lvl) {
       const id = wAttr(wChild(numPr, "numId"), "val") || "";
@@ -322,6 +346,7 @@ export async function docxToHtml(file: File): Promise<string> {
       if (b.list) {
         const want = b.list.level + 1;
         if (stack.length > want) closeLists(want);
+        if (stack.length === want && stack[want - 1].type !== b.list.type) closeLists(want - 1); // bullet → bernomor = daftar baru
         if (stack.length === want) { out += "</li>"; }
         while (stack.length < want) { out += `<${b.list.type}>`; stack.push({ type: b.list.type }); if (stack.length < want) out += "<li>"; }
         out += b.html.replace(/<\/li>$/, "");
@@ -329,7 +354,58 @@ export async function docxToHtml(file: File): Promise<string> {
     } else if (node.localName === "tbl") { closeLists(); out += await tableHtml(node); }
   }
   closeLists();
-  return sanitizeEditorHtml(out) || "<p><br></p>";
+
+  // ── tata letak halaman: ukuran, orientasi, margin, header/footer ──
+  let page: PageSetup | undefined;
+  try {
+    const sect = Array.from(body.children).reverse().find((c) => c.localName === "sectPr") ?? wEls(dom, "sectPr").pop();
+    if (sect) {
+      const pgSz = wChild(sect, "pgSz");
+      const pgMar = wChild(sect, "pgMar");
+      let w = parseInt(wAttr(pgSz, "w") || "11906", 10), h = parseInt(wAttr(pgSz, "h") || "16838", 10);
+      const landscape = wAttr(pgSz, "orient") === "landscape" || w > h;
+      if (w > h) [w, h] = [h, w];
+      const sizeKey = (Object.entries(PAPER_PT) as [PageSetup["size"], [number, number]][]).find(([, [pw, ph]]) => Math.abs(pw * 20 - w) < 120 && Math.abs(ph * 20 - h) < 160)?.[0] ?? "A4";
+      const cm = (v: string | null, d: number) => (v && !Number.isNaN(parseInt(v, 10)) ? (parseInt(v, 10) / 1440) * 2.54 : d);
+      const partText = async (type: "header" | "footer"): Promise<string> => {
+        const ref = Array.from(sect.children).find((c) => c.localName === `${type}Reference` && (wAttr(c, "type") === "default" || !wAttr(c, "type")));
+        const rid = ref?.getAttributeNS(R_NS, "id") || ref?.getAttribute("r:id");
+        const target = rid ? rels.get(rid)?.target : null;
+        if (!target) return "";
+        const xml = await zip.file(`word/${target}`.replace("word//", "word/"))?.async("text");
+        if (!xml) return "";
+        const d = new DOMParser().parseFromString(xml, "application/xml");
+        const parts: string[] = [];
+        wEls(d, "p").forEach((p) => {
+          let t = "";
+          p.querySelectorAll("*").forEach((n) => {
+            if (n.namespaceURI !== W) return;
+            if (n.localName === "t") t += n.textContent || "";
+            else if (n.localName === "instrText" || n.localName === "fldSimple") {
+              const ins = (n.localName === "instrText" ? n.textContent : wAttr(n, "instr")) || "";
+              if (/NUMPAGES/i.test(ins)) t += "{total}";
+              else if (/\bPAGE\b/i.test(ins)) t += "{halaman}";
+            }
+          });
+          if (t.trim()) parts.push(t.trim());
+        });
+        return parts.join(" ").slice(0, 300);
+      };
+      const footer = await partText("footer");
+      page = normalizePageSetup({
+        size: sizeKey,
+        orientation: landscape ? "landscape" : "portrait",
+        margins: { top: cm(wAttr(pgMar, "top"), 2.54), right: cm(wAttr(pgMar, "right"), 2.54), bottom: cm(wAttr(pgMar, "bottom"), 2.54), left: cm(wAttr(pgMar, "left"), 2.54) },
+        header: await partText("header"),
+        footer,
+        pageNumbers: "none",
+        pageNumberAlign: "center",
+      });
+    }
+  } catch {
+    page = undefined;
+  }
+  return { html: sanitizeEditorHtml(out) || "<p><br></p>", page };
 }
 
 export type ImportKind = "txt" | "md" | "html" | "docx";
@@ -343,10 +419,10 @@ export function importKindOf(file: File): ImportKind | null {
   return null;
 }
 
-export async function importFileToHtml(file: File): Promise<{ html: string; kind: ImportKind }> {
+export async function importFileToHtml(file: File): Promise<{ html: string; kind: ImportKind; page?: PageSetup }> {
   const kind = importKindOf(file);
   if (!kind) throw new Error(tr("Format tidak didukung. Gunakan .docx, .md, .html, atau .txt."));
-  if (kind === "docx") return { html: await docxToHtml(file), kind };
+  if (kind === "docx") return { ...(await docxToHtml(file)), kind };
   const text = await file.text();
   if (kind === "md") return { html: sanitizeEditorHtml(markdownToHtml(text)), kind };
   if (kind === "html") {

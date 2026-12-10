@@ -134,12 +134,18 @@ export async function readXlsxWorkbook(file: File): Promise<SheetData[]> {
         maxC = Math.max(maxC, Math.min(hi + 1, 200));
       });
     }
+    const merges = els(doc, "mergeCell").map((m) => {
+      const a = (m.getAttribute("ref") || "").split(":");
+      const p = parseCellAddr(a[0]), q = parseCellAddr(a[1] ?? a[0]);
+      return p && q ? { r1: Math.min(p.row, q.row), c1: Math.min(p.col, q.col), r2: Math.max(p.row, q.row), c2: Math.max(p.col, q.col) } : null;
+    }).filter((m): m is { r1: number; c1: number; r2: number; c2: number } => !!m && (m.r2 > m.r1 || m.c2 > m.c1));
+    if (merges.length) sh.merges = merges;
     const pane = els(doc, "pane")[0];
     if (pane?.getAttribute("state") === "frozen") {
       if (parseInt(pane.getAttribute("ySplit") || "0", 10) >= 1) sh.frozenRow = true;
       if (parseInt(pane.getAttribute("xSplit") || "0", 10) >= 1) sh.frozenCol = true;
     }
-    sh.rowCount = Math.min(5000, Math.max(sh.rowCount, maxR + 5));
+    sh.rowCount = Math.min(50000, Math.max(sh.rowCount, maxR + 5));
     sh.colCount = Math.min(200, Math.max(sh.colCount, maxC + 1));
     sheets.push(sh);
   }

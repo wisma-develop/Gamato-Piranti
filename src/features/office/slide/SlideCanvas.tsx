@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/utils/cn";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement, fontStack } from "./slideModel";
+import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement, fontStack, tableRowHeight, TABLE_PAD } from "./slideModel";
 import { tr } from "@/i18n";
 
 type DragMode = "move" | "resize-nw" | "resize-ne" | "resize-sw" | "resize-se";
@@ -138,7 +138,7 @@ export const SlideCanvas: React.FC<{
               key={el.id}
               onPointerDown={(e) => beginDrag("move", el, e)}
               onDoubleClick={(e) => {
-                if (el.kind === "text") {
+                if (el.kind === "text" || el.kind === "table") {
                   e.stopPropagation();
                   onStartEditText(el.id);
                 }
@@ -201,6 +201,46 @@ export const SlideCanvas: React.FC<{
                   <line x1={0} y1={0} x2={el.width} y2={el.height} stroke={el.fill} strokeWidth={el.strokeWidth || 4} />
                 </svg>
               )}
+              {el.kind === "table" && (
+                <div
+                  className="w-full h-full"
+                  onBlur={(e) => {
+                    if (isEditing && !e.currentTarget.contains(e.relatedTarget as Node | null)) onStopEditText();
+                  }}
+                >
+                  <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: el.fontSize, fontFamily: fontStack(el.fontFamily) }}>
+                    <tbody>
+                      {el.rows.map((row, r) => (
+                        <tr key={r} style={{ height: tableRowHeight(el.fontSize) }}>
+                          {row.map((cell, ci) => {
+                            const head = el.header && r === 0;
+                            return (
+                              <td key={ci} style={{ border: `1px solid ${el.borderColor}`, padding: 0, height: tableRowHeight(el.fontSize), background: head ? el.headerBg : el.zebra && r % 2 === 0 ? "#f1f5f9" : "#ffffff", color: head ? el.headerColor : el.color, fontWeight: head ? 700 : 400, overflow: "hidden", boxSizing: "border-box" }}>
+                                {isEditing ? (
+                                  <input
+                                    value={cell}
+                                    aria-label={`${tr("Sel")} ${r + 1}.${ci + 1}`}
+                                    autoFocus={r === 0 && ci === 0}
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onChange={(e) => onChangeElement(el.id, { rows: el.rows.map((rr, i) => (i === r ? rr.map((cc, j) => (j === ci ? e.target.value : cc)) : rr)) } as Partial<SlideElement>, { commit: false })}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Escape") { e.preventDefault(); onStopEditText(); }
+                                    }}
+                                    style={{ width: "100%", height: "100%", background: "transparent", border: 0, outline: "none", padding: `0 ${TABLE_PAD}px`, font: "inherit", color: "inherit" }}
+                                  />
+                                ) : (
+                                  <div style={{ padding: `0 ${TABLE_PAD}px`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", lineHeight: `${tableRowHeight(el.fontSize) - 2}px` }}>{cell}</div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {el.kind === "image" && <img src={el.src} alt="" className="w-full h-full object-contain pointer-events-none" draggable={false} />}
 
               {isSelected && !isEditing && (

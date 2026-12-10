@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, X, ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { Plus, X, Copy } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { sanitizeFileName } from "@/utils/sanitize";
 import { downloadBlob, fileToDataUrl } from "@/lib/file";
@@ -20,6 +20,11 @@ import {
   applyLayout,
   applyThemeToDeck,
   type LayoutKind,
+  createTable,
+  tableRowHeight,
+  type ElementAnim,
+  type SlideTransition,
+  type TableElement,
   type Deck,
   type Slide,
   type SlideElement,
@@ -29,6 +34,8 @@ import {
 import { deckToImagesZipBlob, deckToPdfBlob } from "./slide/exportPdf";
 import { deckToPptxBlob } from "./slide/exportPptx";
 import { SlideToolbar } from "./slide/SlideToolbar";
+import { SlideContextBar, type TableOp } from "./slide/SlideContextBar";
+import { SlidePresenter } from "./slide/SlidePresenter";
 import { SlideCanvas } from "./slide/SlideCanvas";
 import { tr } from "@/i18n";
 
@@ -199,7 +206,16 @@ export const SlideStudio: React.FC = () => {
   const changeElement = useCallback(
     (id: string, patch: Partial<SlideElement>, opts?: { commit?: boolean }) => {
       mutateActiveSlide(
-        (slide) => ({ ...slide, elements: slide.elements.map((e) => (e.id === id ? ({ ...e, ...patch } as SlideElement) : e)) }),
+        (slide) => ({
+          ...slide,
+          elements: slide.elements.map((e) => {
+            if (e.id !== id) return e;
+            const n = { ...e, ...patch } as SlideElement;
+            // tinggi tabel selalu = jumlah baris × tinggi baris
+            if (n.kind === "table") n.height = n.rows.length * tableRowHeight(n.fontSize);
+            return n;
+          }),
+        }),
         opts
       );
       if (opts?.commit === false) debounced.schedule();
@@ -366,12 +382,7 @@ export const SlideStudio: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       const isTyping = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
-      if (presenting) {
-        if (e.key === "Escape") setPresenting(false);
-        else if (e.key === "ArrowRight" || e.key === " ") setPresentIdx((i) => Math.min(deck.slides.length - 1, i + 1));
-        else if (e.key === "ArrowLeft") setPresentIdx((i) => Math.max(0, i - 1));
-        return;
-      }
+      if (presenting) return; // penyaji layar penuh menangani tombolnya sendiri
       if (isTyping) return;
       const meta = e.ctrlKey || e.metaKey;
       if (meta && e.key.toLowerCase() === "z") {
@@ -406,13 +417,52 @@ export const SlideStudio: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [presenting, deck.slides.length, selectedId, deleteSelected, history, duplicateElement, activeSlide.elements, mutateActiveSlide, debounced]);
 
-  const presentRef = useRef<HTMLDivElement>(null);
   const startPresent = useCallback(() => {
+    // Fullscreen harus diminta di dalam gestur klik ini (bukan di efek/ref yang belum ada) agar browser mengizinkannya.
+    document.documentElement.requestFullscreen?.().catch(() => {});
     setPresentIdx(activeIdx);
     setPresenting(true);
-    // Best-effort real fullscreen — harmless no-op if blocked (permissions/embedded context).
-    presentRef.current?.requestFullscreen?.().catch(() => {});
   }, [activeIdx]);
+
+  const addTable = useCallback(() => {
+    const t = createTable(4, 3);
+    mutateActiveSlide((slide) => ({ ...slide, elements: [...slide.elements, t] }));
+    setSelectedId(t.id);
+  }, [mutateActiveSlide]);
+
+  const setTransition = useCallback((t: SlideTransition) => mutateActiveSlide((slide) => ({ ...slide, transition: t.type === "none" ? undefined : t })), [mutateActiveSlide]);
+  const applyTransitionAll = useCallback(() => {
+    const t = activeSlide.transition;
+    history.set((prev) => ({ ...prev, slides: prev.slides.map((s) => ({ ...s, transition: t })) }));
+  }, [activeSlide.transition, history]);
+  const setAnim = useCallback(
+    (a: ElementAnim | null) => {
+      if (!selectedId) return;
+      mutateActiveSlide((slide) => ({ ...slide, elements: slide.elements.map((e) => (e.id === selectedId ? ({ ...e, anim: a ?? undefined } as SlideElement) : e)) }));
+    },
+    [selectedId, mutateActiveSlide]
+  );
+  const tablePatch = useCallback(
+    (patch: Partial<TableElement>) => {
+      if (selectedId) changeElement(selectedId, patch as Partial<SlideElement>);
+    },
+    [selectedId, changeElement]
+  );
+  const tableOp = useCallback(
+    (op: TableOp) => {
+      const el = activeSlide.elements.find((e) => e.id === selectedId);
+      if (!el || el.kind !== "table") return;
+      let rows = el.rows.map((r) => [...r]);
+      const cols = rows[0]?.length ?? 1;
+      if (op === "addRow" && rows.length < 20) rows.push(Array(cols).fill(""));
+      else if (op === "delRow" && rows.length > 1) rows = rows.slice(0, -1);
+      else if (op === "addCol" && cols < 10) rows = rows.map((r) => [...r, ""]);
+      else if (op === "delCol" && cols > 1) rows = rows.map((r) => r.slice(0, -1));
+      else return;
+      tablePatch({ rows });
+    },
+    [activeSlide.elements, selectedId, tablePatch]
+  );
 
   if (!activeSlide) return null;
 
@@ -437,6 +487,7 @@ export const SlideStudio: React.FC = () => {
         onAlign={alignSelected}
         onDuplicateElement={duplicateElement}
         onExportPptx={exportPptx}
+        onAddTable={addTable}
         canUndo={history.canUndo}
         canRedo={history.canRedo}
         onUndo={() => history.undo()}
@@ -445,6 +496,16 @@ export const SlideStudio: React.FC = () => {
         onImportPptx={importPptx}
         onExportPdf={exportPdf}
         onExportImages={exportImages}
+      />
+
+      <SlideContextBar
+        transition={activeSlide.transition}
+        onTransition={setTransition}
+        onTransitionAll={applyTransitionAll}
+        selected={activeSlide.elements.find((e) => e.id === selectedId) ?? null}
+        onAnim={setAnim}
+        onTableOp={tableOp}
+        onTablePatch={tablePatch}
       />
 
       <div className="grid lg:grid-cols-[200px_1fr] gap-4 items-start">
@@ -550,57 +611,8 @@ export const SlideStudio: React.FC = () => {
 
       {isExporting && <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Menyiapkan file untuk diunduh…")}</p>}
 
-      {/* Present mode overlay */}
-      {presenting && (
-        <div ref={presentRef} className="fixed inset-0 z-[100] bg-black flex items-center justify-center">
-          <div className="w-full max-w-[95vw]">
-            <SlideCanvas
-              slide={deck.slides[presentIdx]}
-              selectedId={null}
-              editingTextId={null}
-              onSelect={() => {}}
-              onChangeElement={() => {}}
-              onCommitChange={() => {}}
-              onStartEditText={() => {}}
-              onChangeText={() => {}}
-              onStopEditText={() => {}}
-              readOnly
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-              setPresenting(false);
-            }}
-            aria-label={tr("Tutup mode tampilkan")}
-            className="absolute top-4 right-4 p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-full transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresentIdx((i) => Math.max(0, i - 1))}
-            disabled={presentIdx === 0}
-            aria-label={tr("Slide sebelumnya")}
-            className="absolute left-4 top-1/2 -translate-y-1/2 p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-full transition-colors disabled:opacity-30"
-          >
-            <ChevronLeft className="w-6 h-6" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresentIdx((i) => Math.min(deck.slides.length - 1, i + 1))}
-            disabled={presentIdx === deck.slides.length - 1}
-            aria-label={tr("Slide berikutnya")}
-            className="absolute right-4 top-1/2 -translate-y-1/2 p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-full transition-colors disabled:opacity-30"
-          >
-            <ChevronRight className="w-6 h-6" />
-          </button>
-          <span className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/60 text-xs font-mono">
-            {presentIdx + 1} / {deck.slides.length}
-          </span>
-        </div>
-      )}
+      {/* Mode tampil: fullscreen otomatis, hanya isi slide */}
+      {presenting && <SlidePresenter deck={deck} startIndex={presentIdx} onExit={() => setPresenting(false)} />}
     </div>
   );
 };
