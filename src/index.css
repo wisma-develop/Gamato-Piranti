@@ -435,3 +435,40 @@ html.gp-live .gp-glass { -webkit-backdrop-filter: blur(14px) saturate(1.4); back
 ::highlight(gp-find-current) { background-color: #fb923c; color: #0f172a; }
 :root { --gp-sheet-bg: #ffffff; }
 .dark { --gp-sheet-bg: #0f172a; }
+
+/* Doc Studio: lembar kertas terpisah — metrik disamakan dengan mesin PDF (12 pt, leading 1,35, Arial/Helvetica) */
+.gp-desk { --gp-paper: #ffffff; --gp-desk: #e2e8f0; background: var(--gp-desk); }
+.dark .gp-desk { --gp-paper: #0f172a; --gp-desk: #020617; }
+.gp-doc { font-family: Arial, "Liberation Sans", Helvetica, sans-serif; font-size: 16px; line-height: 1.35; }
+.gp-doc p { min-height: 1.35em; margin: 0 0 8px; }
+.gp-doc h1, .gp-doc h2, .gp-doc h3, .gp-doc h4, .gp-doc h5, .gp-doc h6 { font-weight: 700; line-height: 1.35; margin: 0 0 0.35em; padding-top: 0.6em; }
+.gp-doc h1 { font-size: 1.8333em; } .gp-doc h2 { font-size: 1.5em; } .gp-doc h3 { font-size: 1.25em; } .gp-doc h4 { font-size: 1.0833em; } .gp-doc h5 { font-size: 1em; } .gp-doc h6 { font-size: 0.9167em; }
+.gp-doc [data-pgtop] { padding-top: 0 !important; }
+.gp-doc blockquote { margin: 0 0 8px; padding-left: 14pt; border-left: 2px solid #94a3b8; font-style: italic; }
+.gp-doc ul, .gp-doc ol { margin: 0; padding-left: 24px; }
+.gp-doc li { margin: 0 0 8px; }
+.gp-doc table { margin: 3px 0 13px; }
+.gp-doc td, .gp-doc th { padding: 6.67px; }
+.gp-doc td p, .gp-doc th p { margin-bottom: 2px; }
+.gp-doc hr { margin: 8px 0 13px; }
+.gp-doc img { margin: 0; }
+.gp-doc [data-autobreak] { user-select: none; -webkit-user-select: none; }
+
+/* Slide Studio: animasi elemen & transisi antar-slide (mode tampil) */
+@keyframes gp-a-appear { from { opacity: 0 } to { opacity: 1 } }
+@keyframes gp-a-fade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes gp-a-flyLeft { from { transform: translateX(-110%); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-a-flyRight { from { transform: translateX(110%); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-a-flyUp { from { transform: translateY(110%); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-a-flyDown { from { transform: translateY(-110%); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-a-zoom { from { transform: scale(.2); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-a-wipe { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0 0 0 0) } }
+@keyframes gp-t-in-fade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes gp-t-out-fade { from { opacity: 1 } to { opacity: 0 } }
+@keyframes gp-t-in-slideLeft { from { transform: translateX(100%) } to { transform: none } }
+@keyframes gp-t-in-slideUp { from { transform: translateY(100%) } to { transform: none } }
+@keyframes gp-t-in-zoom { from { transform: scale(.6); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes gp-t-in-push { from { transform: translateX(100%) } to { transform: none } }
+@keyframes gp-t-out-push { from { transform: none } to { transform: translateX(-100%) } }
+@keyframes gp-t-in-wipe { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0 0 0 0) } }
+@media (prefers-reduced-motion: reduce) { [style*="gp-a-"], [style*="gp-t-"] { animation: none !important } }
