@@ -1,143 +1,135 @@
-import React, { useMemo, useState } from "react";
-import { FileDown, Image as ImageIcon, Minus, Loader2, Wand2 } from "lucide-react";
-import { fileToDataUrl, downloadBlob } from "@/lib/file";
-import { Label, Select, Btn } from "@/components/ui/primitives";
-import { GamatoSlider } from "@/components/ui/GamatoSlider";
-import { Dropzone } from "@/components/ui/Dropzone";
-import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
-import { msgStarts, tr } from "@/i18n";
+import React from "react";
+import { FileDown } from "lucide-react";
+import { Select } from "@/components/ui/primitives";
+import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
+import { tr } from "@/i18n";
+import { encodeCanvas, encodeToTarget, FMT_EXT, hasTransparency, quantizeCanvas, resample, type RasterFmt } from "@/lib/imageIO";
+import { ImageBatchTool, NumField, Seg, SliderRow, type BatchToolConfig } from "./ImageBatchTool";
 
-export const ImageCompress: React.FC = () => {
-  const [files, setFiles] = useState<File[]>([]);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
-  const [quality, setQuality] = useState(75);
-  const [targetFormat, setTargetFormat] = useState<"original" | "jpeg" | "png" | "webp">("jpeg");
-  const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+type Mode = "quality" | "target";
+interface O {
+  mode: Mode;
+  format: "keep" | RasterFmt;
+  quality: number;
+  targetKb: number;
+  allowDownscale: boolean;
+  maxSide: number;
+  colors: number;
+  dither: boolean;
+}
 
-  const totalSizeMb = useMemo(
-    () => (files.length ? Math.round((files.reduce((a, f) => a + f.size, 0) / 1024 / 1024) * 10) / 10 : 0),
-    [files]
-  );
+const MAX_SIDES = [0, 4096, 3000, 2048, 1600, 1280, 1024, 800];
 
-  const addFiles = (incoming: File[]) => {
-    const imgs = incoming.filter((f) => f.type.startsWith("image/"));
-    setFiles(imgs);
-    setPreviewUrls(imgs.map((f) => URL.createObjectURL(f)));
-    setInfo(null);
-  };
+function keepFormat(file: File, transparent: boolean): RasterFmt {
+  if (/jpe?g/i.test(file.type)) return "jpeg";
+  if (/webp/i.test(file.type)) return "webp";
+  if (/png/i.test(file.type)) return "png";
+  return transparent ? "png" : "jpeg";
+}
 
-  const processImages = async () => {
-    if (!files.length) return;
-    setIsWorking(true);
-    setInfo(null);
-    try {
-      for (const file of files) {
-        const dataUrl = await fileToDataUrl(file);
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = reject;
-        });
-        const canvas = document.createElement("canvas");
-        canvas.width = img.width;
-        canvas.height = img.height;
-        canvas.getContext("2d")!.drawImage(img, 0, 0);
-        const origType = file.type?.startsWith("image/") ? file.type : "image/png";
-        const mime = targetFormat === "original" ? origType : targetFormat === "jpeg" ? "image/jpeg" : targetFormat === "png" ? "image/png" : "image/webp";
-        const q = Math.min(Math.max(quality, 10), 100) / 100;
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob((b) => resolve(b), mime, mime === "image/jpeg" || mime === "image/webp" ? q : undefined)
-        );
-        if (!blob) continue;
-        const base = file.name.replace(/\.[^.]+$/, "");
-        const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "img";
-        downloadBlob(blob, `${base}-gp-compressed.${ext}`);
+const cfg: BatchToolConfig<O> = {
+  icon: <FileDown className="w-5 h-5" />,
+  label: tr("Kompres Gambar"),
+  desc: tr("Kurangi ukuran file"),
+  points: [
+    tr("Dua mode: atur kualitas, atau tentukan target ukuran (mis. ≤ 200 KB) dan biarkan alat mencari kualitas terbaik."),
+    tr("PNG bisa dikecilkan dengan mengurangi jumlah warna (seperti TinyPNG)."),
+    tr("Bila hasil justru lebih besar dari aslinya, file asli dipertahankan."),
+    tr("Metadata EXIF/GPS otomatis hilang dan rotasi EXIF diterapkan."),
+  ],
+  suffix: "compressed",
+  cta: tr("Kompres"),
+  initial: { mode: "quality", format: "keep", quality: 75, targetKb: 200, allowDownscale: true, maxSide: 0, colors: 0, dither: true },
+  async process({ decoded, file }, o) {
+    const d = decoded!;
+    let scale = 1;
+    const longest = Math.max(d.width, d.height);
+    if (o.maxSide > 0 && longest > o.maxSide) scale = o.maxSide / longest;
+    let canvas = resample(d.source, d.width, d.height, d.width * scale, d.height * scale);
+    const transparent = hasTransparency(canvas);
+    const fmt: RasterFmt = o.format === "keep" ? keepFormat(file, transparent) : o.format;
+    const sameFormat = fmt === keepFormat(file, transparent) && /^image\/(jpeg|png|webp)$/.test(file.type);
+    let blob: Blob;
+    let note = "";
+    let scaleUsed = 1;
+    if (fmt === "png") {
+      if (o.colors > 0) canvas = quantizeCanvas(canvas, o.colors, o.dither);
+      blob = await encodeCanvas(canvas, "png");
+      if (o.mode === "target" && blob.size > o.targetKb * 1024) {
+        for (const c of [128, 64, 32, 16]) {
+          if (o.colors > 0 && c >= o.colors) continue;
+          blob = await encodeCanvas(quantizeCanvas(canvas, c, o.dither), "png");
+          note = tr("{0} warna", c);
+          if (blob.size <= o.targetKb * 1024) break;
+        }
+        // Masih terlalu besar → perkecil dimensi bertahap (dengan 64 warna) bila diizinkan.
+        const base = canvas;
+        let k = 1;
+        while (blob.size > o.targetKb * 1024 && o.allowDownscale && k > 0.1) {
+          k *= Math.max(0.5, Math.min(0.9, Math.sqrt((o.targetKb * 1024) / blob.size) * 1.05));
+          canvas = resample(base, base.width, base.height, base.width * k, base.height * k);
+          blob = await encodeCanvas(quantizeCanvas(canvas, 64, o.dither), "png");
+          note = `${tr("{0} warna", 64)} · ${Math.round(k * 100)}%`;
+        }
+        if (k < 1) scaleUsed = k;
       }
-      setInfo(tr("{0} gambar berhasil diproses.", files.length));
-    } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal.")));
-    } finally {
-      setIsWorking(false);
+    } else if (o.mode === "target") {
+      const r = await encodeToTarget(canvas, fmt, o.targetKb * 1024, { allowDownscale: o.allowDownscale });
+      blob = r.blob;
+      note = r.reached ? tr("kualitas {0}%", Math.round(r.quality * 100)) : tr("target tidak tercapai");
+      if (r.scale < 1) note += ` · ${Math.round(r.scale * 100)}%`;
+      if (r.scale < 1) canvas = resample(canvas, canvas.width, canvas.height, canvas.width * r.scale, canvas.height * r.scale);
+    } else {
+      blob = await encodeCanvas(canvas, fmt, o.quality / 100);
     }
-  };
-
-  return (
-    <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
-      <div className="space-y-5">
-        {files.length === 0 ? (
-          <Dropzone onFiles={addFiles} accept="image/*" multiple label={tr("Drop gambar di sini")} sublabel={tr("JPG, PNG, WEBP — bisa beberapa file")} icon={<ImageIcon className="w-8 h-8" />} isDragging={isDragging} setIsDragging={setIsDragging} />
+    // Jangan pernah membuat file lebih besar bila bentuknya tidak berubah.
+    if (sameFormat && scale === 1 && scaleUsed === 1 && blob.size >= file.size && (o.mode === "quality" || file.size <= o.targetKb * 1024)) {
+      return { blob: file, w: d.width, h: d.height, ext: FMT_EXT[fmt], note: tr("Sudah optimal — file asli dipertahankan") };
+    }
+    return { blob, w: canvas.width, h: canvas.height, ext: FMT_EXT[fmt], note };
+  },
+  renderOptions(o, set) {
+    const png = o.format === "png";
+    return (
+      <>
+        <Seg<Mode> label={tr("Mode kompresi")} value={o.mode} onChange={(mode) => set({ mode })} cols="grid-cols-2" options={[{ id: "quality", label: tr("Atur kualitas") }, { id: "target", label: tr("Target ukuran") }]} />
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Select label={tr("Format Output")} value={o.format} onChange={(e) => set({ format: e.target.value as O["format"] })}>
+            <option value="keep">{tr("Sesuai asli")}</option>
+            <option value="jpeg">{tr("JPEG")}</option>
+            <option value="webp">{tr("WEBP (paling kecil)")}</option>
+            <option value="png">{tr("PNG")}</option>
+          </Select>
+          <Select label={tr("Perkecil dimensi (sisi terpanjang)")} value={String(o.maxSide)} onChange={(e) => set({ maxSide: Number(e.target.value) })}>
+            {MAX_SIDES.map((s) => (
+              <option key={s} value={String(s)}>{s === 0 ? tr("Tidak diubah") : `${s} px`}</option>
+            ))}
+          </Select>
+        </div>
+        {o.mode === "quality" ? (
+          <SliderRow label={tr("Kualitas")} value={o.quality} min={10} max={100} unit="%" onChange={(quality) => set({ quality })} disabled={png} />
         ) : (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-100 dark:border-slate-800">
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("{0} gambar · {1} MB", files.length, totalSizeMb)}</p>
-              <button type="button" onClick={() => { setFiles([]); setPreviewUrls([]); setInfo(null); }} className="text-sm text-red-500 font-semibold hover:text-red-700">{tr("Ganti File")}</button>
-            </div>
-            <div className="p-4 flex flex-wrap gap-3">
-              {previewUrls.map((url, i) => (
-                <div key={i} className="relative group">
-                  <img src={url} alt="" className="w-20 h-20 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFiles((f) => f.filter((_, j) => j !== i));
-                      setPreviewUrls((u) => u.filter((_, j) => j !== i));
-                    }}
-                    className="absolute -top-2 -right-2 w-7 h-7 sm:-top-1.5 sm:-right-1.5 sm:w-5 sm:h-5 bg-red-500 text-white rounded-full text-xs items-center justify-center flex sm:hidden sm:group-hover:flex"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
+          <div className="grid sm:grid-cols-2 gap-4 items-end">
+            <NumField label={tr("Ukuran maksimum")} value={o.targetKb} min={5} max={50000} suffix="KB" onChange={(targetKb) => set({ targetKb })} />
+            <GamatoCheckbox checked={o.allowDownscale} onChange={(allowDownscale) => set({ allowDownscale })} label={tr("Boleh memperkecil dimensi bila perlu")} />
           </div>
         )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-          <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Opsi")}</p>
-          <div className="grid grid-cols-2 gap-4">
-            <Select label={tr("Format Output")} value={targetFormat} onChange={(e) => setTargetFormat(e.target.value as any)}>
-              <option value="original">{tr("Sesuai asli")}</option>
-              <option value="jpeg">{tr("JPEG")}</option>
-              <option value="png">{tr("PNG")}</option>
-              <option value="webp">{tr("WEBP")}</option>
+        {(png || o.format === "keep") && (
+          <div className="grid sm:grid-cols-2 gap-4 items-end">
+            <Select label={tr("PNG: kurangi jumlah warna")} value={String(o.colors)} onChange={(e) => set({ colors: Number(e.target.value) })}>
+              <option value="0">{tr("Tanpa (lossless)")}</option>
+              <option value="256">{tr("256 warna")}</option>
+              <option value="128">{tr("128 warna")}</option>
+              <option value="64">{tr("64 warna")}</option>
+              <option value="32">{tr("32 warna")}</option>
             </Select>
-            <div>
-              <div className="flex justify-between items-center mb-1.5">
-                <Label>{tr("Kualitas")}</Label>
-                <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{quality}%</span>
-              </div>
-              <GamatoSlider min={10} max={100} value={quality} onChange={setQuality} aria-label={tr("Kualitas")} />
-            </div>
+            <GamatoCheckbox checked={o.dither} onChange={(dither) => set({ dither })} label={tr("Dithering (gradasi lebih halus)")} disabled={o.colors === 0} />
           </div>
-        </div>
-
-        {info && <GamatoInlineAlert message={info} tone={msgStarts(info, "Gagal") ? "error" : "success"} />}
-
-        <Btn onClick={processImages} disabled={isWorking || !files.length} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Memproses…")}
-            </>
-          ) : (
-            <>
-              <Wand2 className="w-4 h-4" />
-              {tr("Proses")} {files.length > 0 ? `${files.length} ` : ""}{tr("Gambar")}
-            </>
-          )}
-        </Btn>
-      </div>
-
-      <ToolInfoPanel
-        icon={<FileDown className="w-5 h-5" />}
-        label={tr("Kompres Gambar")}
-        desc={tr("Kurangi ukuran file")}
-        points={[tr("Kurangi ukuran file tanpa mengubah dimensi."), tr("Atur kualitas dengan slider.")]}
-      />
-    </div>
-  );
+        )}
+        {png && o.mode === "quality" && <p className="text-xs text-slate-500 dark:text-slate-400">{tr("PNG tidak memakai slider kualitas — gunakan pengurangan warna untuk memperkecil.")}</p>}
+      </>
+    );
+  },
 };
+
+export const ImageCompress: React.FC = () => <ImageBatchTool cfg={cfg} />;

@@ -1,155 +1,156 @@
-import React, { useMemo, useState } from "react";
-import { ArrowLeftRight, Image as ImageIcon, Minus, Loader2, Wand2 } from "lucide-react";
-import { fileToDataUrl, downloadBlob } from "@/lib/file";
-import { Label, Input, Select, Btn } from "@/components/ui/primitives";
-import { GamatoSlider } from "@/components/ui/GamatoSlider";
-import { Dropzone } from "@/components/ui/Dropzone";
-import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
-import { msgStarts, tr } from "@/i18n";
+import React from "react";
+import { ArrowLeftRight } from "lucide-react";
+import { Select } from "@/components/ui/primitives";
+import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
+import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
+import { tr } from "@/i18n";
+import { encodeCanvas, FMT_EXT, hasTransparency, makeCanvasSafe, resample, sharpen, assertCanvasSize, type RasterFmt } from "@/lib/imageIO";
+import { ImageBatchTool, NumField, Seg, SliderRow, type BatchToolConfig } from "./ImageBatchTool";
 
-export const ImageResize: React.FC = () => {
-  const [files, setFiles] = useState<File[]>([]);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
-  const [maxWidth, setMaxWidth] = useState(1600);
-  const [maxHeight, setMaxHeight] = useState(1600);
-  const [quality, setQuality] = useState(85);
-  const [targetFormat, setTargetFormat] = useState<"original" | "jpeg" | "png" | "webp">("jpeg");
-  const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+type Mode = "fit" | "percent" | "exact";
+type Fill = "cover" | "contain" | "stretch";
+interface O {
+  mode: Mode;
+  w: number;
+  h: number;
+  percent: number;
+  fill: Fill;
+  bg: string;
+  transparentBg: boolean;
+  upscale: boolean;
+  sharpen: number;
+  format: "keep" | RasterFmt;
+  quality: number;
+}
 
-  const totalSizeMb = useMemo(
-    () => (files.length ? Math.round((files.reduce((a, f) => a + f.size, 0) / 1024 / 1024) * 10) / 10 : 0),
-    [files]
-  );
+const PRESETS: { label: string; w: number; h: number }[] = [
+  { label: "Instagram 1:1", w: 1080, h: 1080 },
+  { label: "Instagram 4:5", w: 1080, h: 1350 },
+  { label: "Story / Reels", w: 1080, h: 1920 },
+  { label: "YouTube 16:9", w: 1280, h: 720 },
+  { label: "Full HD", w: 1920, h: 1080 },
+  { label: "Facebook Cover", w: 820, h: 312 },
+  { label: "X Header", w: 1500, h: 500 },
+  { label: "Foto Profil", w: 640, h: 640 },
+];
 
-  const addFiles = (incoming: File[]) => {
-    const imgs = incoming.filter((f) => f.type.startsWith("image/"));
-    setFiles(imgs);
-    setPreviewUrls(imgs.map((f) => URL.createObjectURL(f)));
-    setInfo(null);
-  };
+function keepFormat(file: File, transparent: boolean): RasterFmt {
+  if (/jpe?g/i.test(file.type)) return "jpeg";
+  if (/webp/i.test(file.type)) return "webp";
+  if (/png/i.test(file.type)) return "png";
+  return transparent ? "png" : "jpeg";
+}
 
-  const processImages = async () => {
-    if (!files.length) return;
-    setIsWorking(true);
-    setInfo(null);
-    try {
-      for (const file of files) {
-        const dataUrl = await fileToDataUrl(file);
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = reject;
-        });
-        const lw = maxWidth > 0 ? maxWidth : img.width;
-        const lh = maxHeight > 0 ? maxHeight : img.height;
-        const scale = Math.min(lw / img.width, lh / img.height, 1);
-        const drawW = Math.round(img.width * scale);
-        const drawH = Math.round(img.height * scale);
-        const canvas = document.createElement("canvas");
-        canvas.width = drawW;
-        canvas.height = drawH;
-        canvas.getContext("2d")!.drawImage(img, 0, 0, drawW, drawH);
-        const origType = file.type?.startsWith("image/") ? file.type : "image/png";
-        const mime = targetFormat === "original" ? origType : targetFormat === "jpeg" ? "image/jpeg" : targetFormat === "png" ? "image/png" : "image/webp";
-        const q = Math.min(Math.max(quality, 10), 100) / 100;
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob((b) => resolve(b), mime, mime === "image/jpeg" || mime === "image/webp" ? q : undefined)
-        );
-        if (!blob) continue;
-        const base = file.name.replace(/\.[^.]+$/, "");
-        const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "img";
-        downloadBlob(blob, `${base}-gp-resized.${ext}`);
+const cfg: BatchToolConfig<O> = {
+  icon: <ArrowLeftRight className="w-5 h-5" />,
+  label: tr("Ubah Ukuran"),
+  desc: tr("Resize dengan rasio tetap"),
+  points: [
+    tr("Tiga cara: muat dalam kotak, skala persen, atau ukuran pas (potong / padding / tarik)."),
+    tr("Preset ukuran media sosial sekali klik."),
+    tr("Pengecilan bertahap + pertajam opsional agar foto tetap tajam."),
+    tr("Gambar kecil tidak diperbesar kecuali kamu mengizinkannya."),
+  ],
+  suffix: "resized",
+  cta: tr("Ubah ukuran"),
+  initial: { mode: "fit", w: 1600, h: 1600, percent: 50, fill: "cover", bg: "#ffffff", transparentBg: false, upscale: false, sharpen: 0, format: "keep", quality: 88 },
+  async process({ decoded, file }, o) {
+    const d = decoded!;
+    const sw = d.width;
+    const sh = d.height;
+    let canvas: HTMLCanvasElement;
+    if (o.mode === "percent") {
+      const k = o.percent / 100;
+      canvas = resample(d.source, sw, sh, sw * k, sh * k);
+    } else if (o.mode === "fit") {
+      const lw = o.w > 0 ? o.w : Infinity;
+      const lh = o.h > 0 ? o.h : Infinity;
+      let k = Math.min(lw / sw, lh / sh);
+      if (!Number.isFinite(k)) k = 1;
+      if (!o.upscale) k = Math.min(k, 1);
+      canvas = resample(d.source, sw, sh, sw * k, sh * k);
+    } else {
+      const tw = Math.max(1, Math.round(o.w || sw));
+      const th = Math.max(1, Math.round(o.h || sh));
+      assertCanvasSize(tw, th);
+      if (o.fill === "stretch") {
+        canvas = resample(d.source, sw, sh, tw, th);
+      } else {
+        const { canvas: c, ctx } = makeCanvasSafe(tw, th);
+        if (o.fill === "cover") {
+          const k = Math.max(tw / sw, th / sh);
+          const scaled = resample(d.source, sw, sh, sw * k, sh * k);
+          ctx.drawImage(scaled, (scaled.width - tw) / 2, (scaled.height - th) / 2, tw, th, 0, 0, tw, th);
+        } else {
+          const k = Math.min(tw / sw, th / sh);
+          const scaled = resample(d.source, sw, sh, sw * k, sh * k);
+          if (!o.transparentBg) {
+            ctx.fillStyle = o.bg;
+            ctx.fillRect(0, 0, tw, th);
+          }
+          ctx.drawImage(scaled, (tw - scaled.width) / 2, (th - scaled.height) / 2);
+        }
+        canvas = c;
       }
-      setInfo(tr("{0} gambar berhasil diproses.", files.length));
-    } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal.")));
-    } finally {
-      setIsWorking(false);
     }
-  };
-
-  return (
-    <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
-      <div className="space-y-5">
-        {files.length === 0 ? (
-          <Dropzone onFiles={addFiles} accept="image/*" multiple label={tr("Drop gambar di sini")} sublabel={tr("JPG, PNG, WEBP — bisa beberapa file")} icon={<ImageIcon className="w-8 h-8" />} isDragging={isDragging} setIsDragging={setIsDragging} />
-        ) : (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-100 dark:border-slate-800">
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("{0} gambar · {1} MB", files.length, totalSizeMb)}</p>
-              <button type="button" onClick={() => { setFiles([]); setPreviewUrls([]); setInfo(null); }} className="text-sm text-red-500 font-semibold hover:text-red-700">{tr("Ganti File")}</button>
-            </div>
-            <div className="p-4 flex flex-wrap gap-3">
-              {previewUrls.map((url, i) => (
-                <div key={i} className="relative group">
-                  <img src={url} alt="" className="w-20 h-20 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFiles((f) => f.filter((_, j) => j !== i));
-                      setPreviewUrls((u) => u.filter((_, j) => j !== i));
-                    }}
-                    className="absolute -top-2 -right-2 w-7 h-7 sm:-top-1.5 sm:-right-1.5 sm:w-5 sm:h-5 bg-red-500 text-white rounded-full text-xs items-center justify-center flex sm:hidden sm:group-hover:flex"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-          <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Opsi")}</p>
-          <div className="grid grid-cols-2 gap-4">
-            <Input label={tr("Lebar Maks (px)")} type="number" min={0} value={maxWidth} onChange={(e) => setMaxWidth(parseInt(e.target.value) || 0)} />
-            <Input label={tr("Tinggi Maks (px)")} type="number" min={0} value={maxHeight} onChange={(e) => setMaxHeight(parseInt(e.target.value) || 0)} />
-            <p className="col-span-2 text-xs text-slate-400 dark:text-slate-500">{tr("Rasio gambar tetap terjaga. Nilai 0 = mengikuti asli.")}</p>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <Select label={tr("Format Output")} value={targetFormat} onChange={(e) => setTargetFormat(e.target.value as any)}>
-              <option value="original">{tr("Sesuai asli")}</option>
-              <option value="jpeg">{tr("JPEG")}</option>
-              <option value="png">{tr("PNG")}</option>
-              <option value="webp">{tr("WEBP")}</option>
-            </Select>
-            <div>
-              <div className="flex justify-between items-center mb-1.5">
-                <Label>{tr("Kualitas")}</Label>
-                <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{quality}%</span>
-              </div>
-              <GamatoSlider min={10} max={100} value={quality} onChange={setQuality} aria-label={tr("Kualitas")} />
-            </div>
+    if (o.sharpen > 0) canvas = sharpen(canvas, o.sharpen / 100);
+    const transparent = hasTransparency(canvas);
+    const fmt: RasterFmt = o.format === "keep" ? keepFormat(file, transparent) : o.format;
+    const blob = await encodeCanvas(canvas, fmt, o.quality / 100, o.bg);
+    const note = fmt === "jpeg" && transparent ? tr("transparansi diganti warna latar") : "";
+    return { blob, w: canvas.width, h: canvas.height, ext: FMT_EXT[fmt], note };
+  },
+  renderOptions(o, set, sel) {
+    return (
+      <>
+        <div>
+          <p className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">{tr("Preset cepat")}</p>
+          <div className="flex flex-wrap gap-2">
+            {PRESETS.map((p) => (
+              <button key={p.label} type="button" onClick={() => set({ mode: "exact", w: p.w, h: p.h })} className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 hover:text-indigo-700 transition-colors">
+                {p.label} <span className="text-slate-400">{p.w}×{p.h}</span>
+              </button>
+            ))}
           </div>
         </div>
-
-        {info && <GamatoInlineAlert message={info} tone={msgStarts(info, "Gagal") ? "error" : "success"} />}
-
-        <Btn onClick={processImages} disabled={isWorking || !files.length} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Memproses…")}
-            </>
-          ) : (
-            <>
-              <Wand2 className="w-4 h-4" />
-              {tr("Proses")} {files.length > 0 ? `${files.length} ` : ""}{tr("Gambar")}
-            </>
-          )}
-        </Btn>
-      </div>
-
-      <ToolInfoPanel
-        icon={<ArrowLeftRight className="w-5 h-5" />}
-        label={tr("Ubah Ukuran")}
-        desc={tr("Resize dengan rasio tetap")}
-        points={[tr("Ubah dimensi gambar dengan rasio tetap."), tr("Ideal untuk thumbnail dan upload.")]}
-      />
-    </div>
-  );
+        <Seg<Mode> label={tr("Cara mengubah ukuran")} value={o.mode} onChange={(mode) => set({ mode })} options={[{ id: "fit", label: tr("Muat dalam kotak") }, { id: "percent", label: tr("Skala persen") }, { id: "exact", label: tr("Ukuran pas") }]} />
+        {o.mode === "percent" ? (
+          <SliderRow label={tr("Skala")} value={o.percent} min={5} max={400} unit="%" onChange={(percent) => set({ percent })} />
+        ) : (
+          <div className="grid grid-cols-2 gap-4">
+            <NumField label={tr("Lebar (px)")} value={o.w} min={0} max={16384} onChange={(w) => set({ w })} />
+            <NumField label={tr("Tinggi (px)")} value={o.h} min={0} max={16384} onChange={(h) => set({ h })} />
+            <p className="col-span-2 text-xs text-slate-500 dark:text-slate-400">
+              {o.mode === "fit" ? tr("Rasio gambar tetap terjaga. Isi 0 untuk membiarkan sisi itu mengikuti rasio.") : tr("Hasil persis selebar × setinggi angka ini.")}
+              {sel && sel.w > 0 && <> {tr("Ukuran asli: {0}×{1}", sel.w, sel.h)}</>}
+            </p>
+          </div>
+        )}
+        {o.mode === "exact" && (
+          <>
+            <Seg<Fill> label={tr("Bila rasio berbeda")} value={o.fill} onChange={(fill) => set({ fill })} options={[{ id: "cover", label: tr("Potong tengah") }, { id: "contain", label: tr("Padding") }, { id: "stretch", label: tr("Tarik") }]} />
+            {o.fill === "contain" && (
+              <div className="flex flex-wrap items-center gap-4">
+                <GamatoColorPicker value={o.bg} onChange={(bg) => set({ bg })} label={tr("Warna padding")} />
+                <GamatoCheckbox checked={o.transparentBg} onChange={(transparentBg) => set({ transparentBg })} label={tr("Transparan (PNG/WEBP)")} />
+              </div>
+            )}
+          </>
+        )}
+        {o.mode === "fit" && <GamatoCheckbox checked={o.upscale} onChange={(upscale) => set({ upscale })} label={tr("Boleh memperbesar gambar kecil")} />}
+        <SliderRow label={tr("Pertajam setelah ubah ukuran")} value={o.sharpen} min={0} max={100} unit="%" onChange={(sharpen) => set({ sharpen })} />
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Select label={tr("Format Output")} value={o.format} onChange={(e) => set({ format: e.target.value as O["format"] })}>
+            <option value="keep">{tr("Sesuai asli")}</option>
+            <option value="jpeg">{tr("JPEG")}</option>
+            <option value="png">{tr("PNG")}</option>
+            <option value="webp">{tr("WEBP")}</option>
+          </Select>
+          <SliderRow label={tr("Kualitas")} value={o.quality} min={10} max={100} unit="%" onChange={(quality) => set({ quality })} disabled={o.format === "png"} />
+        </div>
+      </>
+    );
+  },
 };
+
+export const ImageResize: React.FC = () => <ImageBatchTool cfg={cfg} />;

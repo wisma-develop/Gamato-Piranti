@@ -1,136 +1,122 @@
-import React, { useMemo, useState } from "react";
-import { RotateCw, Image as ImageIcon, Minus, Loader2, Wand2 } from "lucide-react";
-import { fileToDataUrl, downloadBlob } from "@/lib/file";
-import { Select, Btn } from "@/components/ui/primitives";
-import { Dropzone } from "@/components/ui/Dropzone";
-import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
-import { msgStarts, tr } from "@/i18n";
+import React from "react";
+import { FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw } from "lucide-react";
+import { Select } from "@/components/ui/primitives";
+import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
+import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
+import { tr } from "@/i18n";
+import { encodeCanvas, FMT_EXT, hasTransparency, makeCanvasSafe, type RasterFmt } from "@/lib/imageIO";
+import { ImageBatchTool, SliderRow, type BatchToolConfig } from "./ImageBatchTool";
 
-export const ImageRotate: React.FC = () => {
-  const [files, setFiles] = useState<File[]>([]);
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
-  const [rotateDeg, setRotateDeg] = useState(90);
-  const [isWorking, setIsWorking] = useState(false);
-  const [info, setInfo] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+interface O {
+  quarter: number; // 0,90,180,270
+  fine: number; // -45..45
+  flipH: boolean;
+  flipV: boolean;
+  autoCrop: boolean;
+  bg: string;
+  transparentBg: boolean;
+  format: "keep" | RasterFmt;
+  quality: number;
+}
 
-  const totalSizeMb = useMemo(
-    () => (files.length ? Math.round((files.reduce((a, f) => a + f.size, 0) / 1024 / 1024) * 10) / 10 : 0),
-    [files]
-  );
+function keepFormat(file: File, transparent: boolean): RasterFmt {
+  if (/jpe?g/i.test(file.type)) return "jpeg";
+  if (/webp/i.test(file.type)) return "webp";
+  if (/png/i.test(file.type)) return "png";
+  return transparent ? "png" : "jpeg";
+}
 
-  const addFiles = (incoming: File[]) => {
-    const imgs = incoming.filter((f) => f.type.startsWith("image/"));
-    setFiles(imgs);
-    setPreviewUrls(imgs.map((f) => URL.createObjectURL(f)));
-    setInfo(null);
-  };
-
-  const processImages = async () => {
-    if (!files.length) return;
-    setIsWorking(true);
-    setInfo(null);
-    try {
-      for (const file of files) {
-        const dataUrl = await fileToDataUrl(file);
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = reject;
-        });
-        const angle = rotateDeg;
-        const radians = (angle * Math.PI) / 180;
-        const cw = angle === 90 || angle === 270 ? img.height : img.width;
-        const ch = angle === 90 || angle === 270 ? img.width : img.height;
-        const canvas = document.createElement("canvas");
-        canvas.width = cw;
-        canvas.height = ch;
-        const ctx = canvas.getContext("2d")!;
-        ctx.save();
-        ctx.translate(cw / 2, ch / 2);
-        ctx.rotate(radians);
-        ctx.drawImage(img, -img.width / 2, -img.height / 2, img.width, img.height);
-        ctx.restore();
-        const origType = file.type?.startsWith("image/") ? file.type : "image/png";
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), origType));
-        if (!blob) continue;
-        const base = file.name.replace(/\.[^.]+$/, "");
-        const ext = origType === "image/jpeg" ? "jpg" : origType === "image/webp" ? "webp" : "png";
-        downloadBlob(blob, `${base}-gp-rotated.${ext}`);
-      }
-      setInfo(tr("{0} gambar berhasil diproses.", files.length));
-    } catch (err: any) {
-      setInfo("" + (err?.message || tr("Gagal.")));
-    } finally {
-      setIsWorking(false);
+const cfg: BatchToolConfig<O> = {
+  icon: <RotateCw className="w-5 h-5" />,
+  label: tr("Putar Gambar"),
+  desc: tr("Putar, balik, dan luruskan"),
+  points: [
+    tr("Putar 90°/180°/270° tanpa kehilangan kualitas, plus sudut halus ±45° untuk meluruskan foto miring."),
+    tr("Balik horizontal (cermin) dan vertikal."),
+    tr("Sudut halus: isi sudut kosong dengan warna/transparan, atau potong otomatis agar rapi."),
+    tr("Rotasi EXIF dari kamera/ponsel sudah diterapkan otomatis."),
+  ],
+  suffix: "rotated",
+  cta: tr("Terapkan"),
+  initial: { quarter: 90, fine: 0, flipH: false, flipV: false, autoCrop: false, bg: "#ffffff", transparentBg: true, format: "keep", quality: 92 },
+  async process({ decoded, file }, o) {
+    const d = decoded!;
+    const sw = d.width;
+    const sh = d.height;
+    const rad = (((o.quarter + o.fine) % 360) * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    const exact = o.fine === 0;
+    let bw = exact ? (o.quarter % 180 === 0 ? sw : sh) : sw * c + sh * s;
+    let bh = exact ? (o.quarter % 180 === 0 ? sh : sw) : sw * s + sh * c;
+    if (!exact && o.autoCrop) {
+      const k = 1 / (c + s * Math.max(sw / sh, sh / sw));
+      // Isi persegi terbesar berproporsi sama dengan gambar asal (diputar kelipatan 90° → tukar sisi).
+      const swap = o.quarter % 180 !== 0;
+      bw = (swap ? sh : sw) * k;
+      bh = (swap ? sw : sh) * k;
     }
-  };
-
-  return (
-    <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
-      <div className="space-y-5">
-        {files.length === 0 ? (
-          <Dropzone onFiles={addFiles} accept="image/*" multiple label={tr("Drop gambar di sini")} sublabel={tr("JPG, PNG, WEBP — bisa beberapa file")} icon={<ImageIcon className="w-8 h-8" />} isDragging={isDragging} setIsDragging={setIsDragging} />
-        ) : (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3 bg-slate-50 dark:bg-slate-800 border-b border-slate-100 dark:border-slate-800">
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("{0} gambar · {1} MB", files.length, totalSizeMb)}</p>
-              <button type="button" onClick={() => { setFiles([]); setPreviewUrls([]); setInfo(null); }} className="text-sm text-red-500 font-semibold hover:text-red-700">{tr("Ganti File")}</button>
-            </div>
-            <div className="p-4 flex flex-wrap gap-3">
-              {previewUrls.map((url, i) => (
-                <div key={i} className="relative group">
-                  <img src={url} alt="" className="w-20 h-20 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFiles((f) => f.filter((_, j) => j !== i));
-                      setPreviewUrls((u) => u.filter((_, j) => j !== i));
-                    }}
-                    className="absolute -top-2 -right-2 w-7 h-7 sm:-top-1.5 sm:-right-1.5 sm:w-5 sm:h-5 bg-red-500 text-white rounded-full text-xs items-center justify-center flex sm:hidden sm:group-hover:flex"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
+    bw = Math.max(1, Math.round(bw));
+    bh = Math.max(1, Math.round(bh));
+    const { canvas, ctx } = makeCanvasSafe(bw, bh);
+    const wantsAlpha = !exact && !o.autoCrop;
+    const keep = o.format === "keep" ? keepFormat(file, wantsAlpha && o.transparentBg) : o.format;
+    if (wantsAlpha && !(o.transparentBg && keep !== "jpeg")) {
+      ctx.fillStyle = o.bg;
+      ctx.fillRect(0, 0, bw, bh);
+    }
+    ctx.translate(bw / 2, bh / 2);
+    ctx.rotate(rad);
+    ctx.scale(o.flipH ? -1 : 1, o.flipV ? -1 : 1);
+    ctx.drawImage(d.source, -sw / 2, -sh / 2, sw, sh);
+    const transparent = hasTransparency(canvas);
+    const fmt: RasterFmt = o.format === "keep" ? keepFormat(file, transparent) : o.format;
+    const blob = await encodeCanvas(canvas, fmt, o.quality / 100, o.bg);
+    return { blob, w: bw, h: bh, ext: FMT_EXT[fmt] };
+  },
+  renderOptions(o, set) {
+    const btn = "inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold border-2 transition-all";
+    const on = "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300";
+    const off = "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300";
+    return (
+      <>
+        <div>
+          <p className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">{tr("Putar")}</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="group" aria-label={tr("Putar")}>
+            <button type="button" className={`${btn} ${o.quarter === 0 ? on : off}`} aria-pressed={o.quarter === 0} onClick={() => set({ quarter: 0 })}>0°</button>
+            <button type="button" className={`${btn} ${o.quarter === 90 ? on : off}`} aria-pressed={o.quarter === 90} onClick={() => set({ quarter: 90 })}><RotateCw className="w-4 h-4" />90°</button>
+            <button type="button" className={`${btn} ${o.quarter === 180 ? on : off}`} aria-pressed={o.quarter === 180} onClick={() => set({ quarter: 180 })}>180°</button>
+            <button type="button" className={`${btn} ${o.quarter === 270 ? on : off}`} aria-pressed={o.quarter === 270} onClick={() => set({ quarter: 270 })}><RotateCcw className="w-4 h-4" />270°</button>
           </div>
-        )}
-
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-          <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Opsi")}</p>
-          <Select label={tr("Derajat Putar")} value={rotateDeg} onChange={(e) => setRotateDeg(parseInt(e.target.value))}>
-            <option value={90}>{tr("90° searah jarum jam")}</option>
-            <option value={180}>180°</option>
-            <option value={270}>{tr("270° (90° berlawanan)")}</option>
-          </Select>
         </div>
-
-        {info && <GamatoInlineAlert message={info} tone={msgStarts(info, "Gagal") ? "error" : "success"} />}
-
-        <Btn onClick={processImages} disabled={isWorking || !files.length} className="w-full py-4 text-base">
-          {isWorking ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {tr("Memproses…")}
-            </>
-          ) : (
-            <>
-              <Wand2 className="w-4 h-4" />
-              {tr("Proses")} {files.length > 0 ? `${files.length} ` : ""}{tr("Gambar")}
-            </>
-          )}
-        </Btn>
-      </div>
-
-      <ToolInfoPanel
-        icon={<RotateCw className="w-5 h-5" />}
-        label={tr("Putar Gambar")}
-        desc={tr("Rotasi gambar")}
-        points={[tr("Putar foto yang miring atau terbalik."), tr("Diterapkan ke semua file yang dipilih.")]}
-      />
-    </div>
-  );
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label={tr("Balik")}>
+          <button type="button" className={`${btn} ${o.flipH ? on : off}`} aria-pressed={o.flipH} onClick={() => set({ flipH: !o.flipH })}><FlipHorizontal2 className="w-4 h-4" />{tr("Balik horizontal")}</button>
+          <button type="button" className={`${btn} ${o.flipV ? on : off}`} aria-pressed={o.flipV} onClick={() => set({ flipV: !o.flipV })}><FlipVertical2 className="w-4 h-4" />{tr("Balik vertikal")}</button>
+        </div>
+        <SliderRow label={tr("Sudut halus (luruskan foto miring)")} value={o.fine} min={-45} max={45} step={0.5} unit="°" onChange={(fine) => set({ fine })} />
+        {o.fine !== 0 && (
+          <>
+            <GamatoCheckbox checked={o.autoCrop} onChange={(autoCrop) => set({ autoCrop })} label={tr("Potong otomatis (tanpa sudut kosong)")} />
+            {!o.autoCrop && (
+              <div className="flex flex-wrap items-center gap-4">
+                <GamatoColorPicker value={o.bg} onChange={(bg) => set({ bg })} label={tr("Warna isi sudut kosong")} />
+                <GamatoCheckbox checked={o.transparentBg} onChange={(transparentBg) => set({ transparentBg })} label={tr("Transparan (PNG/WEBP)")} />
+              </div>
+            )}
+          </>
+        )}
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Select label={tr("Format Output")} value={o.format} onChange={(e) => set({ format: e.target.value as O["format"] })}>
+            <option value="keep">{tr("Sesuai asli")}</option>
+            <option value="jpeg">{tr("JPEG")}</option>
+            <option value="png">{tr("PNG")}</option>
+            <option value="webp">{tr("WEBP")}</option>
+          </Select>
+          <SliderRow label={tr("Kualitas")} value={o.quality} min={10} max={100} unit="%" onChange={(quality) => set({ quality })} disabled={o.format === "png"} />
+        </div>
+      </>
+    );
+  },
 };
+
+export const ImageRotate: React.FC = () => <ImageBatchTool cfg={cfg} />;

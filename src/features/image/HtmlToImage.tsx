@@ -1,10 +1,12 @@
 import React, { useState } from "react";
 import { Code2, Loader2, Download } from "lucide-react";
 import { downloadBlob } from "@/lib/file";
-import { canvasToBlob } from "@/lib/canvas";
+import { encodeCanvas, FMT_EXT, type RasterFmt } from "@/lib/imageIO";
 import { renderHtmlToCanvas } from "@/lib/htmlRender";
 import { Btn, Input, Label, Textarea } from "@/components/ui/primitives";
 import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
+import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
+import { Seg, SliderRow } from "./ImageBatchTool";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { msgStarts, tr } from "@/i18n";
@@ -20,6 +22,10 @@ export const HtmlToImage: React.FC = () => {
   const [width, setWidth] = useState(800);
   const [height, setHeight] = useState(500);
   const [bg, setBg] = useState("#4f46e5");
+  const [scale, setScale] = useState(2);
+  const [transparent, setTransparent] = useState(false);
+  const [fmt, setFmt] = useState<RasterFmt>("png");
+  const [quality, setQuality] = useState(92);
   const [isWorking, setIsWorking] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -29,10 +35,10 @@ export const HtmlToImage: React.FC = () => {
     setIsWorking(true);
     setInfo(null);
     try {
-      const canvas = await renderHtmlToCanvas(html, width, height, bg);
-      const blob = await canvasToBlob(canvas, "image/png");
-      downloadBlob(blob, "gamato-html-to-image.png");
-      setInfo(tr("Gambar berhasil dibuat dari HTML."));
+      const canvas = await renderHtmlToCanvas(html, width, height, bg, scale, transparent && fmt !== "jpeg");
+      const blob = await encodeCanvas(canvas, fmt, quality / 100, bg);
+      downloadBlob(blob, `gamato-html-to-image.${FMT_EXT[fmt]}`);
+      setInfo(tr("Gambar berhasil dibuat dari HTML.") + ` ${canvas.width}×${canvas.height} px`);
     } catch (err: any) {
       setInfo(tr("Gagal mengekspor. Coba sederhanakan HTML (hindari gambar/font eksternal) lalu ulangi."));
     } finally {
@@ -52,6 +58,10 @@ export const HtmlToImage: React.FC = () => {
               </button>
             ))}
           </div>
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 cursor-pointer hover:underline">
+            {tr("Impor file .html")}
+            <input type="file" accept=".html,.htm,text/html,text/plain" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (f) setHtml(await f.text()); e.target.value = ""; }} />
+          </label>
           <Textarea label={tr("Kode HTML (boleh pakai inline style)")} rows={10} value={html} onChange={(e) => setHtml(e.target.value)} className="font-mono text-xs" />
         </div>
 
@@ -75,7 +85,7 @@ export const HtmlToImage: React.FC = () => {
           ) : (
             <>
               <Download className="w-4 h-4" />
-              {tr("Ekspor ke PNG")}
+              {tr("Ekspor gambar")}
             </>
           )}
         </Btn>
@@ -95,6 +105,11 @@ export const HtmlToImage: React.FC = () => {
               <span className="text-sm font-mono text-slate-500 dark:text-slate-400">{bg}</span>
             </div>
           </div>
+          <GamatoCheckbox checked={transparent && fmt !== "jpeg"} disabled={fmt === "jpeg"} onChange={setTransparent} label={tr("Latar transparan (PNG/WEBP)")} />
+          <Seg<number> label={tr("Skala (ketajaman)")} value={scale} onChange={setScale} cols="grid-cols-4" options={[1, 2, 3, 4].map((n) => ({ id: n, label: `${n}×` }))} />
+          <Seg<RasterFmt> label={tr("Format Output")} value={fmt} onChange={setFmt} cols="grid-cols-3" options={[{ id: "png", label: "PNG" }, { id: "jpeg", label: "JPEG" }, { id: "webp", label: "WEBP" }]} />
+          {fmt !== "png" && <SliderRow label={tr("Kualitas")} value={quality} min={10} max={100} unit="%" onChange={setQuality} />}
+          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{tr("Hasil: {0}×{1} px", Math.round(width * scale), Math.round(height * scale))}</p>
         </div>
 
         <ToolInfoPanel
