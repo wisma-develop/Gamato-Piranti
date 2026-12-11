@@ -158,6 +158,8 @@ export default function Layout() {
     if (pathname === "/" || /^\/(about|faq|privacy|terms)\/?$/.test(pathname)) return;
     // Alat Kode (QR, Barcode, Scan HID, Morse, Scanner) dan Dokumen (PDF Lab) tidak memakai font generator — jangan bayar request pihak ketiga.
     if (/^\/(qr|pdf)(\/|$)/.test(pathname)) return;
+    // Alat Gambar berikut juga tidak memakai font generator.
+    if (/^\/image\/(kompres|resize|konversi|putar|hapus-metadata|crop|hapus-background|color-picker|html-ke-gambar|raw-preview)\/?$/.test(pathname)) return;
     loadWebFonts();
   }, [pathname]);
   const isHome = pathname === '/';

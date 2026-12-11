@@ -40,11 +40,11 @@ export default function GambarCategory() {
           {
             section: tr("Konversi & Optimasi"),
             items: [
-              { name: tr("Kompres Gambar"), desc: tr("Kurangi ukuran file gambar tanpa mengubah dimensi."), path: "/image/kompres", icon: <FileDown className="w-6 h-6" /> },
-              { name: tr("Ubah Ukuran"), desc: tr("Ubah dimensi gambar dengan rasio tetap terjaga."), path: "/image/resize", icon: <ArrowLeftRight className="w-6 h-6" /> },
-              { name: tr("Konversi Format"), desc: tr("Konversi antar format JPEG, PNG, dan WEBP."), path: "/image/konversi", icon: <Wand2 className="w-6 h-6" /> },
+              { name: tr("Kompres Gambar"), desc: tr("Kurangi ukuran file — atur kualitas atau target ukuran (mis. ≤ 200 KB), banyak file, unduh ZIP."), path: "/image/kompres", icon: <FileDown className="w-6 h-6" /> },
+              { name: tr("Ubah Ukuran"), desc: tr("Muat dalam kotak, skala persen, atau ukuran pas — plus preset media sosial."), path: "/image/resize", icon: <ArrowLeftRight className="w-6 h-6" /> },
+              { name: tr("Konversi Format"), desc: tr("JPEG, PNG, WEBP, AVIF, BMP, ICO, GIF, dan PDF — banyak file sekaligus."), path: "/image/konversi", icon: <Wand2 className="w-6 h-6" /> },
               { name: tr("Baca Foto RAW"), desc: tr("Ekstrak preview JPEG dari file RAW kamera (CR2, NEF, ARW, DNG, dll)."), path: "/image/raw-preview", icon: <Camera className="w-6 h-6" /> },
-              { name: tr("Hapus Metadata"), desc: tr("Hapus EXIF/GPS dari gambar via re-encode canvas."), path: "/image/hapus-metadata", icon: <Eraser className="w-6 h-6" /> },
+              { name: tr("Hapus Metadata"), desc: tr("Lihat & hapus EXIF/GPS secara lossless — piksel tidak disentuh."), path: "/image/hapus-metadata", icon: <Eraser className="w-6 h-6" /> },
             ],
           },
           {

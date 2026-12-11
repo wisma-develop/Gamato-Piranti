@@ -64,7 +64,7 @@ export function GamatoCheckbox({
         if ((e.target as HTMLElement).closest('[role="checkbox"]')) return;
         onChange(!checked);
       }}
-      className={cn("flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer select-none", disabled && "cursor-not-allowed opacity-60", className)}
+      className={cn("flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer select-none", disabled && "cursor-not-allowed text-slate-500 dark:text-slate-400", className)}
     >
       {box}
       <span id={labelId}>{label}</span>

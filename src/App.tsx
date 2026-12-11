@@ -455,7 +455,7 @@ export const App: FC = () => (
         <Route
           path="image/kompres"
           element={
-            <PageShell badge={tr("Gambar")} title={tr("Kompres Gambar")} subtitle={tr("Kurangi ukuran file gambar tanpa mengubah dimensi — atur kualitas dengan slider.")}>
+            <PageShell badge={tr("Gambar")} title={tr("Kompres Gambar")} subtitle={tr("Kurangi ukuran file gambar — atur kualitas atau tentukan target ukuran (mis. ≤ 200 KB). Banyak file sekaligus, unduh ZIP.")}>
               <ImageCompress />
             </PageShell>
           }
@@ -463,7 +463,7 @@ export const App: FC = () => (
         <Route
           path="image/resize"
           element={
-            <PageShell badge={tr("Gambar")} title={tr("Ubah Ukuran")} subtitle={tr("Ubah dimensi gambar dengan rasio tetap terjaga — ideal untuk thumbnail dan upload.")}>
+            <PageShell badge={tr("Gambar")} title={tr("Ubah Ukuran")} subtitle={tr("Ubah dimensi gambar — muat dalam kotak, skala persen, atau ukuran pas. Ada preset media sosial dan pertajam otomatis.")}>
               <ImageResize />
             </PageShell>
           }
@@ -471,7 +471,7 @@ export const App: FC = () => (
         <Route
           path="image/konversi"
           element={
-            <PageShell badge={tr("Gambar")} title={tr("Konversi Format")} subtitle={tr("Konversi antar format JPEG, PNG, dan WEBP.")}>
+            <PageShell badge={tr("Gambar")} title={tr("Konversi Format")} subtitle={tr("Konversi antar JPEG, PNG, WEBP, AVIF, BMP, ICO, GIF, dan PDF — pratinjau langsung, banyak file sekaligus.")}>
               <ImageConvert />
             </PageShell>
           }
@@ -479,7 +479,7 @@ export const App: FC = () => (
         <Route
           path="image/putar"
           element={
-            <PageShell badge={tr("Gambar")} title={tr("Putar Gambar")} subtitle={tr("Putar foto yang miring atau terbalik, diterapkan ke semua file yang dipilih.")}>
+            <PageShell badge={tr("Gambar")} title={tr("Putar Gambar")} subtitle={tr("Putar, balik, dan luruskan foto miring — pratinjau langsung, diterapkan ke semua file yang dipilih.")}>
               <ImageRotate />
             </PageShell>
           }
@@ -535,7 +535,7 @@ export const App: FC = () => (
         <Route
           path="image/hapus-metadata"
           element={
-            <PageShell badge={tr("Gambar")} title={tr("Hapus Metadata")} width="narrow" subtitle={tr("Hapus EXIF, GPS, dan data sensitif lainnya dari gambar via re-encode canvas.")}>
+            <PageShell badge={tr("Gambar")} title={tr("Hapus Metadata")} subtitle={tr("Lihat dan hapus EXIF, GPS, dan data tersembunyi lain — lossless, tanpa menyentuh piksel.")}>
               <ImageMetadataRemover />
             </PageShell>
           }
