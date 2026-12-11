@@ -9,13 +9,15 @@ const svgDataUrl = (svg: string) => "data:image/svg+xml;charset=utf-8," + encode
  * best for self-contained HTML using inline styles — external images/fonts
  * may be blocked by browser canvas security rules.
  */
-export async function renderHtmlToCanvas(html: string, width: number, height: number, bg: string): Promise<HTMLCanvasElement> {
+export async function renderHtmlToCanvas(html: string, width: number, height: number, bg: string, scale = 1, transparent = false): Promise<HTMLCanvasElement> {
   const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;box-sizing:border-box;overflow:hidden;">${html}</div></foreignObject></svg>`;
   const img = await loadImageFromUrl(svgDataUrl(svgMarkup));
-  const { canvas, ctx } = makeCanvas(width, height);
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
+  const { canvas, ctx } = makeCanvas(Math.round(width * scale), Math.round(height * scale));
+  if (!transparent) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 
