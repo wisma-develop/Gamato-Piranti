@@ -114,7 +114,7 @@
 <details>
 <summary><b>🖼️ Gambar · 🎬 Video · 🎧 Audio</b></summary>
 
-- **Gambar:** Photo Editor, Kolase (46 template + mode bebas), Cetak Foto (2×3, 3×4, 4R…), Hapus Latar, Watermark, Meme, Crop, Kompres, Resize, Konversi, Hapus Metadata, RAW → JPEG, Dokumen → Gambar (PDF/Word/PPT/Excel/teks)
+- **Gambar:** Photo Editor, Kolase (46 template + mode bebas), Cetak Foto (2×3, 3×4, 4R…), Hapus Latar, Watermark, Meme, Crop, Kompres (target ukuran), Resize (preset sosmed), Konversi (8 format), Hapus Metadata (lossless), Color Picker, RAW → JPEG, Dokumen → Gambar (PDF/Word/PPT/Excel/teks)
 - **Video:** pipeline native browser (video + canvas + MediaRecorder / mediabunny) — tanpa upload
 - **Audio:** editor waveform (EQ, kompresor, reverb, marker), transkrip **Whisper** di browser (SRT/VTT/DOCX/PDF…), visualizer 13 gaya → `.mov` transparan
 
