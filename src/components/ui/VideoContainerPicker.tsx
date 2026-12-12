@@ -15,7 +15,7 @@ const ORDER: { id: VideoContainerChoice; label: string; sub: string }[] = [
   { id: "mp4", label: tr("MP4"), sub: tr("Universal") },
   { id: "mov", label: tr("MOV"), sub: tr("QuickTime") },
   { id: "webm", label: tr("WebM"), sub: tr("Web ringan") },
-  { id: "asli", label: tr("Asli"), sub: tr("Tanpa kemas ulang") },
+  { id: "asli", label: tr("Asli"), sub: tr("Ikuti sumber") },
 ];
 
 /** Hook kecil: pilihan format keluaran yang diingat antar-sesi dan dipakai bersama semua alat Video. */
@@ -83,7 +83,7 @@ export function VideoContainerPicker({
         <Info className="w-3 h-3 mt-0.5 shrink-0" />
         <span>
           {value === "asli"
-            ? tr("Format bawaan perekam browser (WebM, atau MP4 bila didukung). Paling cepat, tanpa langkah kemas ulang.")
+            ? tr("Memakai jenis container yang sama dengan file sumber (MP4, MOV, atau WebM).")
             : `${CONTAINER_META[value].hint}${cap ? tr(" Kodek di browser ini: {0}.", cap.summary) : ""}`}
         </span>
       </p>

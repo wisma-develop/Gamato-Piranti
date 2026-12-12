@@ -16,7 +16,7 @@ export default function VideoCategory() {
             items: [
               { name: tr("Konversi Video"), desc: tr("Satu alat, banyak tujuan: ganti format, jadikan GIF, atau ambil audionya saja."), path: "/video/konversi", icon: <RefreshCw className="w-6 h-6" /> },
               { name: tr("Kompres Video"), desc: tr("Perkecil ukuran video — preset, resolusi, fps, bitrate, atau target ukuran file. Ada uji 5 detik."), path: "/video/kompres", icon: <Shrink className="w-6 h-6" />, badge: tr("Baru") },
-              { name: tr("Potong Video"), desc: tr("Trim satu bagian, atau buang beberapa bagian sekaligus (cut & stitch)."), path: "/video/potong", icon: <Scissors className="w-6 h-6" /> },
+              { name: tr("Potong Video"), desc: tr("Trim, buang beberapa bagian (cut & stitch), atau bagi jadi banyak file — frame-akurat."), path: "/video/potong", icon: <Scissors className="w-6 h-6" /> },
               { name: tr("Crop & Resize"), desc: tr("Pas-kan video ke rasio 1:1, 9:16, 16:9, dan lainnya untuk media sosial."), path: "/video/crop", icon: <Crop className="w-6 h-6" /> },
               { name: tr("Teks & Subtitle (CC)"), desc: tr("Tambah caption manual — ekspor sebagai .SRT/.VTT ringan atau bakar langsung ke video."), path: "/video/subtitle", icon: <Captions className="w-6 h-6" /> },
               { name: tr("Gabung & Transisi"), desc: tr("Satukan beberapa klip berurutan dengan transisi Cut atau Crossfade."), path: "/video/gabung", icon: <Layers className="w-6 h-6" /> },

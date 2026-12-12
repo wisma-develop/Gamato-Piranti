@@ -852,7 +852,7 @@ export const App: FC = () => (
         <Route
           path="video/potong"
           element={
-            <PageShell badge={tr("Video")} title={tr("Potong Video")} subtitle={tr("Trim satu bagian atau buang beberapa bagian sekaligus, langsung di browser.")}>
+            <PageShell badge={tr("Video")} title={tr("Potong Video")} subtitle={tr("Trim satu bagian, buang beberapa bagian, atau bagi jadi banyak file — frame-akurat, langsung di browser.")}>
               <VideoTrim />
             </PageShell>
           }
