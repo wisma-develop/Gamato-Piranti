@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { VideoContainerPicker, useVideoContainerChoice } from "@/components/ui/VideoContainerPicker";
 import { AudioFormatPicker, useAudioOutChoice } from "@/components/ui/AudioFormatPicker";
-import { convertVideoBlob, finalizeVideoExport } from "@/lib/videoContainer";
+import { convertVideoBlob } from "@/lib/videoContainer";
+import { renderVideo } from "@/lib/videoRender";
+import { resolveContainer } from "./videoKit";
 import { extractAudioToMp3 } from "@/lib/mp3Encoder";
 import { FileVideo2, Image as ImageIcon, AudioLines, Upload, Download, Loader2, Info } from "lucide-react";
 import { cn } from "@/utils/cn";
@@ -17,9 +19,6 @@ import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
 import {
   formatTime,
-  exportSegmentedVideo,
-  getBestExportFormat,
-  isVideoExportSupported,
   extractAudioFromVideo,
   getBestAudioFormat,
   sampleVideoFrames,
@@ -53,7 +52,7 @@ function formatBytes(n: number): string {
 }
 
 export function VideoConvertHub() {
-  const { meta, error: loadError, isLoading, load, reset } = useVideoFile();
+  const { meta, info, error: loadError, isLoading, load, reset } = useVideoFile();
   const [mode, setMode] = useState<Mode>("container");
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
@@ -70,9 +69,8 @@ export function VideoConvertHub() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ConvertResult | null>(null);
 
-  const bestVideoFormat = useMemo(() => getBestExportFormat(), []);
   const bestAudioFormat = useMemo(() => getBestAudioFormat(), []);
-  const videoExportOk = useMemo(() => isVideoExportSupported(), []);
+  const videoExportOk = useMemo(() => typeof VideoEncoder !== "undefined" && typeof VideoDecoder !== "undefined", []);
 
   const clearResult = () => {
     setResult((prev) => {
@@ -116,35 +114,31 @@ export function VideoConvertHub() {
       if (mode === "container") {
         setNote(null);
         const whole = trimStart <= 0.05 && trimEnd >= meta.duration - 0.05;
-        // Jalur cepat (bukan real-time): kemas/transkode langsung dari berkas sumber ke MP4/MOV/WebM pilihan.
-        if (container !== "asli") {
-          try {
-            const r = await convertVideoBlob(meta.file, container, {
-              trim: whole ? undefined : { start: trimStart, end: trimEnd },
-              onProgress: setProgress,
-            });
-            setNote(r.note ?? null);
-            setResult({ kind: "container", url: URL.createObjectURL(r.blob), ext: r.fmt.ext, label: r.fmt.label, sizeBytes: r.blob.size });
-            return;
-          } catch (fastErr: any) {
-            if (!bestVideoFormat) throw fastErr;
-            setNote(tr("Jalur cepat tidak tersedia ({0}). Memakai perekaman real-time…", fastErr?.message || tr("tidak didukung")));
-            setProgress(0);
-          }
+        const target = resolveContainer(container, meta.file);
+        // Jalur cepat: kemas ulang/transkode langsung dari berkas sumber (tanpa decode penuh bila kodek cocok).
+        try {
+          const r = await convertVideoBlob(meta.file, target, {
+            trim: whole ? undefined : { start: trimStart, end: trimEnd },
+            onProgress: setProgress,
+          });
+          setNote(r.note ?? null);
+          setResult({ kind: "container", url: URL.createObjectURL(r.blob), ext: r.fmt.ext, label: r.fmt.label, sizeBytes: r.blob.size });
+          return;
+        } catch (fastErr: any) {
+          setNote(tr("Jalur kemas-ulang cepat tidak tersedia ({0}). Memproses frame demi frame…", fastErr?.message || tr("tidak didukung")));
+          setProgress(0);
         }
-        if (!bestVideoFormat) throw new Error(tr("Browser ini tidak mendukung ekspor video (MediaRecorder). Coba Chrome, Edge, atau Firefox terbaru."));
-        const blob = await exportSegmentedVideo({
-          sourceUrl: meta.url,
-          segments: [{ start: trimStart, end: trimEnd }],
-          outputWidth: meta.width,
-          outputHeight: meta.height,
-          includeAudio: true,
-          drawFrame: (ctx, video, canvas) => ctx.drawImage(video, 0, 0, canvas.width, canvas.height),
+        const r = await renderVideo({
+          pieces: [{ source: meta.file, start: trimStart, end: trimEnd }],
+          width: meta.width,
+          height: meta.height,
+          fps: Math.min(60, Math.round(info?.fps || 30)),
+          container: target,
+          includeAudio: info ? info.hasAudio : true,
           onProgress: setProgress,
         });
-        const fin = await finalizeVideoExport(blob, bestVideoFormat, container);
-        setNote((prev) => fin.note ?? prev);
-        setResult({ kind: "container", url: URL.createObjectURL(fin.blob), ext: fin.fmt.ext, label: fin.fmt.label, sizeBytes: fin.blob.size });
+        setNote((prev) => r.note ?? prev);
+        setResult({ kind: "container", url: URL.createObjectURL(r.blob), ext: r.ext, label: r.label, sizeBytes: r.blob.size });
       } else if (mode === "gif") {
         const frames = await sampleVideoFrames({
           sourceUrl: meta.url,
@@ -194,7 +188,7 @@ export function VideoConvertHub() {
     !!meta &&
     !isProcessing &&
     trimEnd > trimStart &&
-    (mode === "container" ? container !== "asli" || !!bestVideoFormat : mode === "audio" ? audioOut.format === "mp3" || !!bestAudioFormat : true);
+    (mode === "container" ? true : mode === "audio" ? audioOut.format === "mp3" || !!bestAudioFormat : true);
 
   const activeModeInfo = MODES.find((m) => m.id === mode) ?? MODES[0];
 
@@ -291,9 +285,6 @@ export function VideoConvertHub() {
                   {note && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{note}</p>}
                 </>
               )}
-              {mode === "container" && container === "asli" && !bestVideoFormat && (
-                <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{tr("Browser ini tidak mendukung ekspor video. Coba Chrome, Edge, atau Firefox versi terbaru.")}</p>
-              )}
               {mode === "audio" && audioOut.format === "asli" && !bestAudioFormat && (
                 <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{tr("Browser ini tidak mendukung ekstraksi audio. Coba Chrome, Edge, atau Firefox versi terbaru.")}</p>
               )}
@@ -357,9 +348,9 @@ export function VideoConvertHub() {
           points={
             mode === "container"
               ? [
-                  tr("Video diputar ulang dan direkam lewat encoder bawaan browser — bukan transcoding sungguhan seperti FFmpeg, tapi cukup untuk memperbaiki kontainer atau menyamakan format."),
-                  bestVideoFormat ? tr("Format terbaik di browser ini: {0}.", bestVideoFormat.label) : tr("Browser ini tampaknya tidak mendukung ekspor video."),
-                  tr("Proses berjalan real-time (video 1 menit ≈ 1 menit proses), sama seperti alat Potong/Gabung Video lainnya."),
+                  tr("Bila kodek sumber cocok dengan format tujuan, video hanya dikemas ulang (cepat & tanpa kehilangan kualitas); bila tidak, di-transcode frame demi frame lewat WebCodecs."),
+                  tr("Mendukung MP4, MOV, dan WebM — pilih “Asli” untuk mempertahankan jenis container sumber."),
+                  tr("Video tidak pernah diunggah ke server — semua pemrosesan terjadi di perangkatmu."),
                 ]
               : mode === "gif"
               ? [
@@ -376,7 +367,7 @@ export function VideoConvertHub() {
         />
         {!videoExportOk && mode !== "gif" && (
           <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">
-            {tr("Browser ini mungkin tidak mendukung sebagian fitur ekspor (MediaRecorder/captureStream). GIF tetap bisa dipakai karena tidak bergantung pada API tersebut.")}
+            {tr("Browser ini belum mendukung WebCodecs, jadi konversi format video tidak tersedia. GIF tetap bisa dipakai. Gunakan Chrome, Edge, atau Safari terbaru di desktop.")}
           </p>
         )}
       </div>

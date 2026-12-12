@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { VideoContainerPicker, useVideoContainerChoice } from "@/components/ui/VideoContainerPicker";
-import { finalizeVideoExport } from "@/lib/videoContainer";
+import { renderVideo } from "@/lib/videoRender";
+import { resolveContainer, isVideoFile } from "./videoKit";
 import { Shrink, Download, Loader2, X, AlertTriangle, Timer, CheckCircle2, FlaskConical } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { Dropzone } from "@/components/ui/Dropzone";
@@ -15,7 +16,7 @@ import { Btn, Input, Label, Select } from "@/components/ui/primitives";
 import { useVideoFile } from "@/hooks/useVideoFile";
 import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
-import { exportSegmentedVideo, getSupportedExportFormats, isVideoExportSupported, formatTime, type ExportFormat } from "@/lib/videoEngine";
+import { formatTime } from "@/lib/videoEngine";
 import { tr } from "@/i18n";
 
 const fmtBytes = (n: number): string => (n >= 1048576 ? `${(n / 1048576).toFixed(2)} MB` : `${(n / 1024).toFixed(0)} KB`);
@@ -42,12 +43,8 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
 );
 
 export function VideoCompress() {
-  const { meta, error: loadError, isLoading, load, reset } = useVideoFile();
-  const formats = useMemo(() => getSupportedExportFormats(), []);
-  const [formatIdx, setFormatIdx] = useState(0);
+  const { meta, info, error: loadError, isLoading, load, reset } = useVideoFile();
   const [container, setContainer] = useVideoContainerChoice();
-  const [packing, setPacking] = useState(false);
-  const [packNote, setPackNote] = useState<string | null>(null);
   const [presetId, setPresetId] = useState("balanced");
   const [custom, setCustom] = useState(false);
   const [s, setS] = useState<Settings>(PRESETS[1].s);
@@ -62,12 +59,11 @@ export function VideoCompress() {
   const [startedAt, setStartedAt] = useState(0);
   const [now, setNow] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ blob: Blob; url: string; fmt: ExportFormat; w: number; h: number; test: boolean; segSec: number; settings: Settings } | null>(null);
+  const [result, setResult] = useState<{ blob: Blob; url: string; label: string; ext: string; note?: string; w: number; h: number; test: boolean; segSec: number; settings: Settings } | null>(null);
   const cancelRef = useRef({ cancelled: false });
   const resultUrlRef = useRef<string | null>(null);
 
-  const supported = isVideoExportSupported() && formats.length > 0;
-  const fmt = formats[Math.min(formatIdx, formats.length - 1)] ?? null;
+  const supported = typeof VideoEncoder !== "undefined" && typeof VideoDecoder !== "undefined";
 
   useEffect(() => {
     if (!meta) return;
@@ -120,14 +116,13 @@ export function VideoCompress() {
   const estBytes = Math.round(((effVKbps + (s.audio ? s.aKbps : 0)) * 1000 * segDur) / 8);
 
   const handleFiles = (files: File[]) => {
-    const f = files.find((x) => x.type.startsWith("video/"));
+    const f = files.find((x) => isVideoFile(x));
     if (f) load(f);
   };
 
   const run = async (mode: "full" | "test") => {
-    if (!meta || !fmt) return;
+    if (!meta) return;
     setError(null);
-    setPackNote(null);
     clearResult();
     cancelRef.current = { cancelled: false };
     setRunning(mode);
@@ -137,34 +132,25 @@ export function VideoCompress() {
     const a = segStart;
     const b = mode === "test" ? Math.min(segEnd, segStart + 5) : segEnd;
     try {
-      const blob = await exportSegmentedVideo({
-        sourceUrl: meta.url,
-        segments: [{ start: a, end: b }],
-        outputWidth: outDims.w,
-        outputHeight: outDims.h,
-        fps: s.fps,
-        includeAudio: s.audio,
-        videoBitsPerSecond: effVKbps * 1000,
-        audioBitsPerSecond: s.audio ? s.aKbps * 1000 : undefined,
-        format: fmt,
-        monitorAudio: false,
+      const r = await renderVideo({
+        pieces: [{ source: meta.file, start: a, end: b, mute: !s.audio || !(info?.hasAudio ?? true) }],
+        width: outDims.w,
+        height: outDims.h,
+        fps: Math.min(s.fps, Math.round(info?.fps || s.fps)) || s.fps,
+        container: resolveContainer(container, meta.file),
+        includeAudio: s.audio && (info?.hasAudio ?? true),
+        videoBitrate: effVKbps * 1000,
+        audioBitrate: s.aKbps * 1000,
         signal: cancelRef.current,
-        drawFrame: (ctx, video, canvas) => ctx.drawImage(video, 0, 0, canvas.width, canvas.height),
         onProgress: setProgress,
       });
-      // Kemas ke MP4/MOV/WebM pilihan pengguna — bitrate dipertahankan sesuai pengaturan kompresi agar ukuran file tetap sesuai target.
-      setPacking(true);
-      setProgress(0);
-      const fin = await finalizeVideoExport(blob, fmt, container, setProgress, { videoBitrate: effVKbps * 1000 });
-      setPackNote(fin.note ?? null);
-      const url = URL.createObjectURL(fin.blob);
+      const url = URL.createObjectURL(r.blob);
       resultUrlRef.current = url;
-      setResult({ blob: fin.blob, url, fmt: fin.fmt, w: outDims.w, h: outDims.h, test: mode === "test", segSec: b - a, settings: { ...s, vKbps: effVKbps } });
+      setResult({ blob: r.blob, url, label: r.label, ext: r.ext, note: r.note, w: r.width, h: r.height, test: mode === "test", segSec: b - a, settings: { ...s, vKbps: effVKbps } });
     } catch (e: any) {
       if (e?.message !== "Dibatalkan.") setError(e?.message ?? tr("Kompresi gagal."));
     } finally {
       setRunning(null);
-      setPacking(false);
     }
   };
 
@@ -176,7 +162,7 @@ export function VideoCompress() {
   return (
     <div className="space-y-5">
       <GamatoDesktopRecommended toolName="Kompres Video" />
-      {!supported && <GamatoInlineAlert tone="error" message={tr("Browser ini tidak mendukung perekaman video (MediaRecorder/captureStream). Gunakan Chrome, Edge, atau Firefox terbaru.")} />}
+      {!supported && <GamatoInlineAlert tone="error" message={tr("Browser ini belum mendukung WebCodecs. Gunakan Chrome, Edge, atau Safari terbaru di desktop.")} />}
 
       {!meta ? (
         <div className="max-w-3xl mx-auto space-y-4">
@@ -190,7 +176,7 @@ export function VideoCompress() {
             points={[
               tr("Atur resolusi, frame rate, bitrate video & audio — atau cukup tentukan target ukuran file (MB)."),
               tr("Tombol “Uji 5 detik” memberi gambaran kualitas & ukuran akhir tanpa menunggu seluruh video."),
-              tr("Video tidak diunggah ke server. Pengkodean berjalan real-time di browser, jadi lama proses ≈ durasi video."),
+              tr("Video tidak diunggah ke server. Pengkodean memakai WebCodecs frame demi frame — cepat di perangkat dengan akselerasi perangkat keras."),
             ]}
           />
         </div>
@@ -218,11 +204,11 @@ export function VideoCompress() {
             {running && (
               <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 p-4 space-y-2" data-testid="vc-progress">
                 <div className="flex items-center gap-2 text-sm font-semibold text-indigo-700 dark:text-indigo-200">
-                  <Loader2 className="w-4 h-4 animate-spin" /> {packing ? tr("Mengemas ke {0}…", container === "asli" ? tr("format asli") : container.toUpperCase()) : running === "test" ? tr("Menguji 5 detik pertama…") : tr("Mengompres…")} {Math.round(progress * 100)}%
+                  <Loader2 className="w-4 h-4 animate-spin" /> {running === "test" ? tr("Menguji 5 detik pertama…") : tr("Mengompres…")} {Math.round(progress * 100)}%
                   {eta != null && <span className="font-normal text-xs text-indigo-500 ml-auto">{tr("sisa ±")} {eta < 90 ? `${Math.round(eta)} dtk` : `${Math.round(eta / 60)} mnt`}</span>}
                 </div>
                 <div className="h-2 rounded-full bg-indigo-100 dark:bg-indigo-900 overflow-hidden"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${progress * 100}%` }} /></div>
-                <p className="text-[11px] text-indigo-600/80 dark:text-indigo-300/80">{tr("Jangan tutup atau pindah tab — pengkodean berjalan real-time.")}</p>
+                <p className="text-[11px] text-indigo-600/80 dark:text-indigo-300/80">{tr("Jangan tutup tab sampai proses selesai.")}</p>
               </div>
             )}
             {error && <GamatoInlineAlert tone="error" message={error} />}
@@ -232,7 +218,7 @@ export function VideoCompress() {
                 <div className="flex flex-wrap items-center gap-3">
                   <CheckCircle2 className="w-5 h-5 text-emerald-500" />
                   <p className="font-bold text-sm text-slate-900 dark:text-slate-100">{result.test ? tr("Hasil uji 5 detik") : tr("Kompresi selesai")}</p>
-                  <span className="text-xs text-slate-500">{tr("{0}×{1} · {2}", result.w, result.h, result.fmt.label)}</span>
+                  <span className="text-xs text-slate-500">{tr("{0}×{1} · {2}", result.w, result.h, result.label)}</span>
                 </div>
                 {!result.test && (
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -247,8 +233,9 @@ export function VideoCompress() {
                 {!result.test && result.blob.size >= meta.file.size && (
                   <p className="text-xs text-amber-600 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> {tr("Hasil tidak lebih kecil dari video asli (video asli sudah sangat terkompresi). Turunkan bitrate/resolusi atau gunakan target ukuran.")}</p>
                 )}
+                {result.note && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{result.note}</p>}
                 <GamatoPlayer src={result.url} label={tr("Hasil")} compact />
-                {!result.test && <Btn className="w-full py-3" onClick={() => downloadBlob(result.blob, `${baseName}-kompres.${result.fmt.ext}`)} data-testid="vc-download"><Download className="w-4 h-4" /> {tr("Unduh video terkompres")}</Btn>}
+                {!result.test && <Btn className="w-full py-3" onClick={() => downloadBlob(result.blob, `${baseName}-kompres.${result.ext}`)} data-testid="vc-download"><Download className="w-4 h-4" /> {tr("Unduh video terkompres")}</Btn>}
               </div>
             )}
           </div>
@@ -296,12 +283,6 @@ export function VideoCompress() {
                 </>
               )}
               <VideoContainerPicker value={container} onChange={setContainer} disabled={!!running} />
-              {packNote && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{packNote}</p>}
-              {container === "asli" && formats.length > 1 && (
-                <Select label={tr("Format keluaran")} value={String(formatIdx)} onChange={(e) => setFormatIdx(parseInt(e.target.value))} data-testid="vc-format">
-                  {formats.map((f, i) => <option key={f.mimeType} value={i}>{f.label} (.{f.ext})</option>)}
-                </Select>
-              )}
             </div>
 
             <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 text-sm space-y-1" data-testid="vc-estimate">
@@ -315,8 +296,8 @@ export function VideoCompress() {
               <Btn variant="danger" className="w-full py-3" onClick={() => { cancelRef.current.cancelled = true; }} data-testid="vc-cancel"><X className="w-4 h-4" /> {tr("Batalkan")}</Btn>
             ) : (
               <div className="grid grid-cols-1 gap-2">
-                <Btn className="w-full py-3.5 text-base bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-600 dark:text-white dark:hover:bg-indigo-700" disabled={!supported || !fmt || segDur <= 0} onClick={() => run("full")} data-testid="vc-run"><Shrink className="w-4 h-4" /> {tr("Kompres video")}</Btn>
-                <Btn variant="secondary" className="w-full text-xs py-2" disabled={!supported || !fmt || segDur <= 0} onClick={() => run("test")} data-testid="vc-test"><FlaskConical className="w-3.5 h-3.5" /> {tr("Uji 5 detik dulu")}</Btn>
+                <Btn className="w-full py-3.5 text-base bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-600 dark:text-white dark:hover:bg-indigo-700" disabled={!supported || segDur <= 0} onClick={() => run("full")} data-testid="vc-run"><Shrink className="w-4 h-4" /> {tr("Kompres video")}</Btn>
+                <Btn variant="secondary" className="w-full text-xs py-2" disabled={!supported || segDur <= 0} onClick={() => run("test")} data-testid="vc-test"><FlaskConical className="w-3.5 h-3.5" /> {tr("Uji 5 detik dulu")}</Btn>
               </div>
             )}
           </div>

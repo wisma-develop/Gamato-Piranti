@@ -1,32 +1,33 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Scissors, Upload, Plus, Trash2, Volume2, VolumeX, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight, FolderArchive, Crosshair } from "lucide-react";
 import { VideoContainerPicker, useVideoContainerChoice } from "@/components/ui/VideoContainerPicker";
-import { finalizeVideoExport } from "@/lib/videoContainer";
-import { Scissors, Upload, Download, Loader2, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
-import { cn } from "@/utils/cn";
 import { Dropzone } from "@/components/ui/Dropzone";
 import { GamatoPlayer } from "@/components/ui/GamatoPlayer";
+import { GamatoSlider } from "@/components/ui/GamatoSlider";
+import { GamatoSelect } from "@/components/ui/GamatoSelect";
 import { TimeRangeSlider } from "@/components/ui/TimeRangeSlider";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { Btn, Input } from "@/components/ui/primitives";
+import { Btn, Label } from "@/components/ui/primitives";
+import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
 import { useVideoFile } from "@/hooks/useVideoFile";
 import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
-import { formatTime, exportSegmentedVideo, getBestExportFormat, type ExportFormat } from "@/lib/videoEngine";
-import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
+import { formatTime } from "@/lib/videoEngine";
+import { renderVideo } from "@/lib/videoRender";
+import { cn } from "@/utils/cn";
 import { tr } from "@/i18n";
+import { card, cap, FPS_OPTIONS, RES_OPTIONS, RenderProgress, ResultCard, RunButton, TimeField, fmtBytes, fmtClock, isVideoFile, pickFps, resolveContainer, scaledDims, seekBy, useRenderJob } from "./videoKit";
 
-type Mode = "trim" | "cut";
-type RemoveSegment = { id: string; start: number; end: number };
-
+type Mode = "trim" | "cut" | "split";
+type Seg = { id: string; start: number; end: number };
 let segCounter = 0;
-const newSegId = () => `seg-${Date.now()}-${segCounter++}`;
+const newId = () => `s${Date.now().toString(36)}${segCounter++}`;
 
-function computeKeepSegments(duration: number, removeSegments: { start: number; end: number }[]) {
-  const sorted = [...removeSegments]
-    .map((s) => ({ start: Math.max(0, Math.min(duration, s.start)), end: Math.max(0, Math.min(duration, s.end)) }))
+export function computeKeepSegments(duration: number, remove: { start: number; end: number }[]) {
+  const sorted = remove
+    .map((s) => ({ start: Math.max(0, Math.min(duration, Math.min(s.start, s.end))), end: Math.max(0, Math.min(duration, Math.max(s.start, s.end))) }))
     .filter((s) => s.end > s.start)
     .sort((a, b) => a.start - b.start);
-
   const keep: { start: number; end: number }[] = [];
   let cursor = 0;
   for (const seg of sorted) {
@@ -37,235 +38,311 @@ function computeKeepSegments(duration: number, removeSegments: { start: number; 
   return keep.filter((k) => k.end - k.start > 0.05);
 }
 
+/** Titik potong → bagian-bagian berurutan dalam rentang [from, to]. */
+export function partsFromMarkers(from: number, to: number, markers: number[]) {
+  const pts = Array.from(new Set(markers.filter((m) => m > from + 0.05 && m < to - 0.05).map((m) => Math.round(m * 1000) / 1000))).sort((a, b) => a - b);
+  const edges = [from, ...pts, to];
+  const parts: { start: number; end: number }[] = [];
+  for (let i = 0; i < edges.length - 1; i++) parts.push({ start: edges[i], end: edges[i + 1] });
+  return parts;
+}
+
 export function VideoTrim() {
-  const { meta, error: loadError, isLoading, load, reset } = useVideoFile();
+  const { meta, info, error: loadError, isLoading, load, reset } = useVideoFile();
   const [mode, setMode] = useState<Mode>("trim");
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
-  const [removeSegments, setRemoveSegments] = useState<RemoveSegment[]>([]);
-  const [includeAudio, setIncludeAudio] = useState(true);
+  const [remove, setRemove] = useState<Seg[]>([]);
+  const [markers, setMarkers] = useState<number[]>([]);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(100);
+  const [fadeIn, setFadeIn] = useState(0);
+  const [fadeOut, setFadeOut] = useState(0);
+  const [resH, setResH] = useState(0);
+  const [fpsChoice, setFpsChoice] = useState(0);
   const [playhead, setPlayhead] = useState(0);
-  const [isExporting, setIsExporting] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
-  const [resultFormat, setResultFormat] = useState<ExportFormat | null>(null);
   const [container, setContainer] = useVideoContainerChoice();
-  const [packing, setPacking] = useState(false);
-  const [exportNote, setExportNote] = useState<string | null>(null);
-
+  const [zip, setZip] = useState<{ blob: Blob; count: number } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const format = useMemo(() => getBestExportFormat(), []);
+  const job = useRenderJob();
 
   useEffect(() => {
-    if (meta) {
-      setTrimStart(0);
-      setTrimEnd(meta.duration);
-      setRemoveSegments([]);
-      setResultUrl(null);
-      setExportError(null);
-    }
+    if (!meta) return;
+    setTrimStart(0);
+    setTrimEnd(meta.duration);
+    setRemove([]);
+    setMarkers([]);
+    setZip(null);
+    job.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta]);
 
-  const keepSegments = useMemo(() => {
-    if (!meta) return [];
-    if (mode === "trim") return [{ start: trimStart, end: trimEnd }];
-    return computeKeepSegments(meta.duration, removeSegments);
-  }, [mode, trimStart, trimEnd, removeSegments, meta]);
+  const duration = meta?.duration ?? 0;
+  const fps = info?.fps || 30;
+  const hasAudio = info ? info.hasAudio : true;
 
-  const resultDuration = useMemo(() => keepSegments.reduce((s, seg) => s + (seg.end - seg.start), 0), [keepSegments]);
+  const keep = useMemo(() => {
+    if (!meta) return [];
+    if (mode === "trim") return trimEnd - trimStart > 0.04 ? [{ start: trimStart, end: trimEnd }] : [];
+    if (mode === "cut") return computeKeepSegments(meta.duration, remove);
+    return [];
+  }, [mode, trimStart, trimEnd, remove, meta]);
+
+  const parts = useMemo(() => (mode === "split" && meta ? partsFromMarkers(trimStart, trimEnd, markers) : []), [mode, markers, trimStart, trimEnd, meta]);
+  const resultDuration = mode === "split" ? trimEnd - trimStart : keep.reduce((s, k) => s + (k.end - k.start), 0);
+  const out = meta ? scaledDims(meta.width, meta.height, resH) : { w: 0, h: 0 };
 
   const handleFiles = (files: File[]) => {
-    const file = files.find((f) => f.type.startsWith("video/"));
-    if (file) load(file);
+    const f = files.find(isVideoFile);
+    if (f) load(f);
   };
 
-  const addRemoveSegment = () => {
+  const addRemove = () => {
     if (!meta) return;
-    const mid = playhead || meta.duration / 2;
-    setRemoveSegments((prev) => [...prev, { id: newSegId(), start: Math.max(0, mid - 1), end: Math.min(meta.duration, mid + 1) }]);
+    const mid = Math.min(Math.max(playhead, 0), meta.duration);
+    setRemove((p) => [...p, { id: newId(), start: Math.max(0, mid - 1), end: Math.min(meta.duration, mid + 1) }]);
   };
-  const updateRemoveSegment = (id: string, patch: Partial<RemoveSegment>) => {
-    setRemoveSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  const patchRemove = (id: string, patch: Partial<Seg>) => setRemove((p) => p.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+
+  const fillMarkers = (kind: "equal" | "every", n: number) => {
+    if (!meta || n <= 0) return;
+    const span = trimEnd - trimStart;
+    const pts: number[] = [];
+    if (kind === "equal") for (let i = 1; i < n; i++) pts.push(trimStart + (span * i) / n);
+    else for (let t = trimStart + n; t < trimEnd - 0.05; t += n) pts.push(t);
+    setMarkers(pts);
   };
-  const removeRemoveSegment = (id: string) => setRemoveSegments((prev) => prev.filter((s) => s.id !== id));
+  const [everySec, setEverySec] = useState(10);
+  const [equalN, setEqualN] = useState(3);
+
+  const baseName = meta?.file.name.replace(/\.[^.]+$/, "") || "video";
+
+  const buildPieces = (segs: { start: number; end: number }[]) =>
+    segs.map((sg) => ({ source: meta!.file, start: sg.start, end: sg.end, volume: volume / 100, mute: muted || !hasAudio }));
 
   const runExport = async () => {
-    setExportNote(null);
-    if (!meta || !keepSegments.length) return;
-    setIsExporting(true);
-    setExportError(null);
-    setProgress(0);
-    if (resultUrl) URL.revokeObjectURL(resultUrl);
-    setResultUrl(null);
-    try {
-      const blob = await exportSegmentedVideo({
-        sourceUrl: meta.url,
-        segments: keepSegments,
-        outputWidth: meta.width,
-        outputHeight: meta.height,
-        includeAudio,
-        drawFrame: (ctx, video, canvas) => ctx.drawImage(video, 0, 0, canvas.width, canvas.height),
-        onProgress: setProgress,
-      });
-      setPacking(true);
-
-      setProgress(0);
-
-      const fin = await finalizeVideoExport(blob, getBestExportFormat()!, container, setProgress);
-
-      setExportNote(fin.note ?? null);
-
-      setResultFormat(fin.fmt);
-
-      setResultUrl(URL.createObjectURL(fin.blob));
-    } catch (err: any) {
-      setExportError(err?.message || tr("Gagal memotong video."));
-    } finally {
-      setIsExporting(false);
-      setPacking(false);
+    if (!meta) return;
+    setZip(null);
+    const cont = resolveContainer(container, meta.file);
+    const common = { width: out.w, height: out.h, fps: pickFps(fps, fpsChoice), container: cont, includeAudio: !muted && hasAudio };
+    if (mode !== "split") {
+      if (!keep.length) return;
+      await job.run((c, onP) => renderVideo({ ...common, pieces: buildPieces(keep), fadeIn, fadeOut, signal: c, onProgress: onP }));
+      return;
     }
+    if (!parts.length) return;
+    await job.run(async (c, onP) => {
+      const JSZip = (await import("jszip")).default;
+      const z = new JSZip();
+      let first: Awaited<ReturnType<typeof renderVideo>> | null = null;
+      const pad = String(parts.length).length;
+      for (let i = 0; i < parts.length; i++) {
+        const r = await renderVideo({ ...common, pieces: buildPieces([parts[i]]), fadeIn: i === 0 ? fadeIn : 0, fadeOut: i === parts.length - 1 ? fadeOut : 0, signal: c, onProgress: (p) => onP((i + p) / parts.length) });
+        z.file(`${sanitizeFileName(baseName)}-bagian-${String(i + 1).padStart(pad, "0")}.${r.ext}`, r.blob);
+        if (!first) first = r;
+      }
+      const blob = await z.generateAsync({ type: "blob", compression: "STORE" });
+      setZip({ blob, count: parts.length });
+      return first!;
+    });
   };
 
-  const downloadResult = async () => {
-    if (!resultUrl || !resultFormat) return;
-    const res = await fetch(resultUrl);
-    const blob = await res.blob();
-    downloadBlob(blob, `${sanitizeFileName(meta?.file.name.replace(/\.[^.]+$/, "") || "video")}-potong.${resultFormat.ext}`);
-  };
+  const stepBtn = "p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40";
+  const tab = (m: Mode, label: string) => (
+    <button key={m} type="button" data-testid={`mode-${m}`} onClick={() => setMode(m)} className={cn("py-2.5 px-2 rounded-xl text-sm font-semibold border-2 transition-all", mode === m ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300")}>
+      {label}
+    </button>
+  );
 
   return (
     <div className="space-y-4">
       <GamatoDesktopRecommended toolName="Potong Video" />
       <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
-      <div className="space-y-4">
-        {!meta ? (
-          <Dropzone
-            onFiles={handleFiles}
-            accept="video/*"
-            multiple={false}
-            label={isLoading ? tr("Memuat video…") : tr("Drop video di sini")}
-            sublabel={tr("MP4, WebM, MOV — diproses langsung di browser")}
-            icon={<Upload className="w-8 h-8" />}
-          />
-        ) : (
-          <>
-            <GamatoPlayer ref={videoRef} src={meta.url} label={meta.file.name} onTimeUpdate={setPlayhead} />
+        <div className="space-y-4">
+          {!meta ? (
+            <Dropzone onFiles={handleFiles} accept="video/*" multiple={false} label={isLoading ? tr("Memuat video…") : tr("Drop video di sini")} sublabel={tr("MP4, WebM, MOV — diproses langsung di browser")} icon={<Upload className="w-8 h-8" />} />
+          ) : (
+            <>
+              <GamatoPlayer ref={videoRef} src={meta.url} label={meta.file.name} onTimeUpdate={setPlayhead} />
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setMode("trim")}
-                  className={cn("py-2.5 rounded-xl text-sm font-semibold border-2 transition-all", mode === "trim" ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300")}
-                >
-                  {tr("Simpan Satu Bagian (Trim)")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode("cut")}
-                  className={cn("py-2.5 rounded-xl text-sm font-semibold border-2 transition-all", mode === "cut" ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300")}
-                >
-                  {tr("Buang Beberapa Bagian (Cut)")}
-                </button>
-              </div>
-
-              {mode === "trim" ? (
-                <TimeRangeSlider duration={meta.duration} start={trimStart} end={trimEnd} onChange={(s, e) => { setTrimStart(s); setTrimEnd(e); }} playhead={playhead} />
-              ) : (
-                <div className="space-y-3">
-                  <div className="relative h-3 rounded-full bg-emerald-100 dark:bg-emerald-500/10 overflow-hidden">
-                    {removeSegments.map((s) => (
-                      <div
-                        key={s.id}
-                        className="absolute top-0 h-full bg-red-400"
-                        style={{ left: `${(s.start / meta.duration) * 100}%`, width: `${((s.end - s.start) / meta.duration) * 100}%` }}
-                      />
-                    ))}
+              <div className={card}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1" role="group" aria-label={tr("Navigasi frame")}>
+                    <button type="button" className={stepBtn} aria-label={tr("Mundur 1 detik")} onClick={() => seekBy(videoRef.current, -1, duration)}><ChevronsLeft className="w-4 h-4" /></button>
+                    <button type="button" className={stepBtn} aria-label={tr("Mundur 1 frame")} data-testid="frame-back" onClick={() => seekBy(videoRef.current, -1 / fps, duration)}><ChevronLeft className="w-4 h-4" /></button>
+                    <span className="px-2 text-xs font-mono text-slate-600 dark:text-slate-300 min-w-[78px] text-center" data-testid="playhead">{fmtClock(playhead)}</span>
+                    <button type="button" className={stepBtn} aria-label={tr("Maju 1 frame")} data-testid="frame-fwd" onClick={() => seekBy(videoRef.current, 1 / fps, duration)}><ChevronRight className="w-4 h-4" /></button>
+                    <button type="button" className={stepBtn} aria-label={tr("Maju 1 detik")} onClick={() => seekBy(videoRef.current, 1, duration)}><ChevronsRight className="w-4 h-4" /></button>
                   </div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Hijau = disimpan, merah = dibuang.")}</p>
-                  {removeSegments.map((seg) => (
-                    <div key={seg.id} className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
-                      <Input type="number" min={0} step={0.1} value={seg.start.toFixed(1)} onChange={(e) => updateRemoveSegment(seg.id, { start: parseFloat(e.target.value) || 0 })} className="text-xs py-1.5" />
-                      <span className="text-slate-400 text-xs">{tr("s/d")}</span>
-                      <Input type="number" min={0} step={0.1} value={seg.end.toFixed(1)} onChange={(e) => updateRemoveSegment(seg.id, { end: parseFloat(e.target.value) || 0 })} className="text-xs py-1.5" />
-                      <button type="button" onClick={() => removeRemoveSegment(seg.id)} className="p-2 text-slate-400 hover:text-red-500 shrink-0">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                  <span className="text-[11px] text-slate-500">{tr("{0} fps", Math.round(fps * 100) / 100)}</span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {tab("trim", tr("Simpan 1 Bagian"))}
+                  {tab("cut", tr("Buang Bagian"))}
+                  {tab("split", tr("Bagi Jadi File"))}
+                </div>
+
+                {(mode === "trim" || mode === "split") && (
+                  <div className="space-y-3">
+                    <TimeRangeSlider duration={duration} start={trimStart} end={trimEnd} onChange={(s, e) => { setTrimStart(s); setTrimEnd(e); }} playhead={playhead} minGap={0.05} />
+                    <div className="grid grid-cols-[1fr_auto_1fr] gap-2 items-end">
+                      <div>
+                        <Label>{tr("Mulai")}</Label>
+                        <TimeField label={tr("Waktu mulai")} testId="trim-start" value={trimStart} max={trimEnd - 0.05} onCommit={setTrimStart} />
+                      </div>
+                      <span className="pb-2 text-slate-400 text-sm">→</span>
+                      <div>
+                        <Label>{tr("Akhir")}</Label>
+                        <TimeField label={tr("Waktu akhir")} testId="trim-end" value={trimEnd} min={trimStart + 0.05} max={duration} onCommit={setTrimEnd} />
+                      </div>
                     </div>
-                  ))}
-                  <Btn onClick={addRemoveSegment} variant="secondary" className="w-full gap-2 text-sm">
-                    <Plus className="w-4 h-4" />
-                    {tr("Tambah Bagian yang Dibuang")}
-                  </Btn>
-                </div>
-              )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <Btn variant="secondary" className="gap-1.5 text-xs" onClick={() => setTrimStart(Math.min(playhead, trimEnd - 0.05))} data-testid="set-start"><Crosshair className="w-3.5 h-3.5" />{tr("Mulai = posisi sekarang")}</Btn>
+                      <Btn variant="secondary" className="gap-1.5 text-xs" onClick={() => setTrimEnd(Math.max(playhead, trimStart + 0.05))} data-testid="set-end"><Crosshair className="w-3.5 h-3.5" />{tr("Akhir = posisi sekarang")}</Btn>
+                    </div>
+                  </div>
+                )}
 
-              <div className="flex items-center justify-between text-sm bg-slate-50 dark:bg-slate-800 rounded-xl px-4 py-2.5">
-                <span className="text-slate-500 dark:text-slate-400">{tr("Durasi hasil")}</span>
-                <span className="font-bold text-slate-800 dark:text-slate-100 font-mono">{formatTime(resultDuration)}</span>
+                {mode === "cut" && (
+                  <div className="space-y-3">
+                    <div className="relative h-3 rounded-full bg-emerald-100 dark:bg-emerald-500/15 overflow-hidden" aria-hidden="true">
+                      {remove.map((s) => (
+                        <div key={s.id} className="absolute top-0 h-full bg-red-400" style={{ left: `${(Math.min(s.start, s.end) / duration) * 100}%`, width: `${(Math.abs(s.end - s.start) / duration) * 100}%` }} />
+                      ))}
+                      <div className="absolute top-0 h-full w-0.5 bg-slate-900 dark:bg-white" style={{ left: `${(playhead / (duration || 1)) * 100}%` }} />
+                    </div>
+                    <p className="text-xs text-slate-500">{tr("Hijau = disimpan, merah = dibuang.")}</p>
+                    {remove.map((seg, i) => (
+                      <div key={seg.id} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center border border-slate-200 dark:border-slate-700 rounded-xl p-2.5" data-testid="cut-row">
+                        <TimeField label={tr("Buang dari (bagian {0})", i + 1)} value={seg.start} max={duration} onCommit={(v) => patchRemove(seg.id, { start: v })} />
+                        <TimeField label={tr("Buang sampai (bagian {0})", i + 1)} value={seg.end} max={duration} onCommit={(v) => patchRemove(seg.id, { end: v })} />
+                        <button type="button" aria-label={tr("Hapus bagian ini")} onClick={() => setRemove((p) => p.filter((x) => x.id !== seg.id))} className="p-2 text-slate-500 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
+                        <div className="col-span-3 flex gap-2">
+                          <button type="button" className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400" onClick={() => patchRemove(seg.id, { start: playhead })}>{tr("Dari posisi sekarang")}</button>
+                          <button type="button" className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400" onClick={() => patchRemove(seg.id, { end: playhead })}>{tr("Sampai posisi sekarang")}</button>
+                        </div>
+                      </div>
+                    ))}
+                    <Btn onClick={addRemove} variant="secondary" className="w-full gap-2 text-sm" data-testid="add-cut"><Plus className="w-4 h-4" />{tr("Tambah Bagian yang Dibuang")}</Btn>
+                  </div>
+                )}
+
+                {mode === "split" && (
+                  <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+                    <p className={cap}>{tr("Titik potong")}</p>
+                    <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                      <div>
+                        <Label>{tr("Bagi rata menjadi")}</Label>
+                        <input type="number" min={2} max={200} value={equalN} onChange={(e) => setEqualN(Math.max(2, Math.min(200, parseInt(e.target.value) || 2)))} aria-label={tr("Jumlah bagian")} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100" />
+                      </div>
+                      <Btn variant="secondary" className="text-xs" onClick={() => fillMarkers("equal", equalN)} data-testid="split-equal">{tr("Terapkan")}</Btn>
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                      <div>
+                        <Label>{tr("Setiap … detik")}</Label>
+                        <input type="number" min={1} value={everySec} onChange={(e) => setEverySec(Math.max(1, parseFloat(e.target.value) || 1))} aria-label={tr("Interval detik")} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100" />
+                      </div>
+                      <Btn variant="secondary" className="text-xs" onClick={() => fillMarkers("every", everySec)} data-testid="split-every">{tr("Terapkan")}</Btn>
+                    </div>
+                    <div className="flex gap-2">
+                      <Btn variant="secondary" className="flex-1 text-xs gap-1.5" onClick={() => setMarkers((m) => [...m, playhead])} data-testid="add-marker"><Plus className="w-3.5 h-3.5" />{tr("Titik potong di posisi sekarang")}</Btn>
+                      <Btn variant="ghost" className="text-xs" onClick={() => setMarkers([])} disabled={!markers.length}>{tr("Hapus semua")}</Btn>
+                    </div>
+                    <ol className="space-y-1" data-testid="split-parts">
+                      {parts.map((p, i) => (
+                        <li key={i} className="flex justify-between text-xs font-mono bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-1.5 text-slate-700 dark:text-slate-200">
+                          <span>{tr("Bagian {0}", i + 1)}</span>
+                          <span>{fmtClock(p.start)} → {fmtClock(p.end)} ({formatTime(p.end - p.start)})</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-sm bg-slate-50 dark:bg-slate-800 rounded-xl px-4 py-2.5">
+                  <span className="text-slate-500 dark:text-slate-400">{mode === "split" ? tr("{0} bagian · total", parts.length) : tr("Durasi hasil")}</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-100 font-mono" data-testid="result-duration">{formatTime(resultDuration)}</span>
+                </div>
               </div>
 
-              <button type="button" onClick={() => setIncludeAudio((v) => !v)} className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 font-medium">
-                {includeAudio ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                {includeAudio ? tr("Audio disertakan") : tr("Audio dibisukan")}
-              </button>
+              <div className={card}>
+                <p className={cap}>{tr("Audio & transisi")}</p>
+                <button type="button" onClick={() => setMuted((v) => !v)} disabled={!hasAudio} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 font-medium disabled:opacity-50" data-testid="toggle-audio">
+                  {muted || !hasAudio ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {!hasAudio ? tr("Video ini tidak punya audio") : muted ? tr("Audio dibisukan") : tr("Audio disertakan")}
+                </button>
+                <div>
+                  <div className="flex justify-between mb-1"><Label>{tr("Volume")}</Label><span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{volume}%</span></div>
+                  <GamatoSlider min={0} max={200} step={5} value={volume} onChange={setVolume} disabled={muted || !hasAudio} aria-label={tr("Volume")} />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <div className="flex justify-between mb-1"><Label>{tr("Fade in")}</Label><span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{fadeIn}s</span></div>
+                    <GamatoSlider min={0} max={5} step={0.5} value={fadeIn} onChange={setFadeIn} aria-label={tr("Fade in")} />
+                  </div>
+                  <div>
+                    <div className="flex justify-between mb-1"><Label>{tr("Fade out")}</Label><span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{fadeOut}s</span></div>
+                    <GamatoSlider min={0} max={5} step={0.5} value={fadeOut} onChange={setFadeOut} aria-label={tr("Fade out")} />
+                  </div>
+                </div>
+              </div>
+
+              <ResultCard
+                job={job}
+                baseName={baseName}
+                suffix={mode === "cut" ? "potong" : mode === "split" ? "bagian-1" : "trim"}
+                hideDownload={mode === "split" && !!zip}
+                extra={
+                  mode === "split" && zip ? (
+                    <Btn onClick={() => downloadBlob(zip.blob, `${sanitizeFileName(baseName)}-bagian.zip`)} className="w-full gap-2" data-testid="download-zip">
+                      <FolderArchive className="w-4 h-4" />
+                      {tr("Unduh {0} bagian (ZIP · {1})", zip.count, fmtBytes(zip.blob.size))}
+                    </Btn>
+                  ) : null
+                }
+              />
+            </>
+          )}
+          {loadError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
+          {job.error && <p role="alert" className="text-sm text-red-600 dark:text-red-400" data-testid="export-error">{job.error}</p>}
+        </div>
+
+        <div className="space-y-4 lg:sticky lg:top-24">
+          {meta && (
+            <div className={card}>
+              <p className={cap}>{meta.file.name}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">{tr("{0}×{1} · {2}", meta.width, meta.height, formatTime(meta.duration))}</p>
+              {info && <p className="text-[11px] text-slate-500">{[info.videoCodec?.toUpperCase(), info.audioCodec ? info.audioCodec.toUpperCase() : tr("tanpa audio"), fmtBytes(meta.file.size)].filter(Boolean).join(" · ")}</p>}
+              <div className="grid grid-cols-2 gap-2">
+                <GamatoSelect label={tr("Resolusi")} value={String(resH)} onChange={(e) => setResH(Number(e.target.value))}>
+                  {RES_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </GamatoSelect>
+                <GamatoSelect label={tr("Frame rate")} value={String(fpsChoice)} onChange={(e) => setFpsChoice(Number(e.target.value))}>
+                  {FPS_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </GamatoSelect>
+              </div>
+              <p className="text-[11px] text-slate-500">{tr("Keluaran: {0}×{1}", out.w, out.h)}</p>
+              <VideoContainerPicker value={container} onChange={setContainer} disabled={job.running} />
+              <RenderProgress job={job} label={tr("Memproses…")} />
+              <RunButton job={job} onClick={runExport} disabled={mode === "split" ? !parts.length : !keep.length} icon={mode === "split" ? <FolderArchive className="w-4 h-4" /> : <Scissors className="w-4 h-4" />}>
+                {mode === "split" ? tr("Bagi & Ekspor ZIP") : tr("Potong & Ekspor")}
+              </RunButton>
+              <button type="button" onClick={() => { job.clear(); setZip(null); reset(); }} className="w-full text-xs text-slate-500 hover:text-red-500 font-semibold">{tr("Ganti Video")}</button>
             </div>
-
-            {resultUrl && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Hasil")}</p>
-                <GamatoPlayer src={resultUrl} compact />
-                <Btn onClick={downloadResult} className="w-full gap-2">
-                  <Download className="w-4 h-4" />
-                  {tr("Unduh Video (")}{resultFormat?.label})
-                </Btn>
-              </div>
-            )}
-          </>
-        )}
-
-        {loadError && <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
-        {exportError && <p className="text-sm text-red-600 dark:text-red-400">{exportError}</p>}
+          )}
+          <ToolInfoPanel
+            icon={<Scissors className="w-5 h-5" />}
+            label={tr("Potong Video")}
+            desc={tr("Trim, cut & bagi video — frame-akurat")}
+            points={[
+              tr("Diproses frame demi frame lewat WebCodecs — bukan perekaman real-time, jadi hasil selalu utuh dan tepat durasinya."),
+              tr("Video tidak pernah diunggah ke server — semua pemrosesan terjadi di perangkatmu."),
+              tr("Fade in/out, volume, resolusi, dan frame rate bisa diatur sekaligus."),
+            ]}
+          />
+        </div>
       </div>
-
-      <div className="space-y-4 lg:sticky lg:top-24">
-        {meta && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-            <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{meta.file.name}</p>
-            <p className="text-sm text-slate-500 dark:text-slate-400">{tr("{0}×{1} · {2}", meta.width, meta.height, formatTime(meta.duration))}</p>
-            {isExporting && (
-              <div className="space-y-1.5">
-                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
-                </div>
-                <p className="text-xs text-slate-400 dark:text-slate-500">{packing ? tr("Mengemas ke {0}…", container === "asli" ? tr("format asli") : container.toUpperCase()) : tr("Memproses…")} {Math.round(progress * 100)}%</p>
-              </div>
-            )}
-            <VideoContainerPicker value={container} onChange={setContainer} disabled={isExporting} />
-            {exportNote && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{exportNote}</p>}
-            <Btn onClick={runExport} disabled={isExporting || !keepSegments.length || !format} className="w-full gap-2">
-              {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scissors className="w-4 h-4" />}
-              {isExporting ? tr("Memproses…") : tr("Potong & Ekspor")}
-            </Btn>
-            <button type="button" onClick={reset} className="w-full text-xs text-slate-400 hover:text-red-500 font-semibold">
-              {tr("Ganti Video")}
-            </button>
-          </div>
-        )}
-
-        <ToolInfoPanel
-          icon={<Scissors className="w-5 h-5" />}
-          label={tr("Potong Video")}
-          desc={tr("Trim & cut ringan langsung di browser")}
-          points={[
-            tr("Ekspor berjalan real-time — video 1 menit butuh kira-kira 1 menit untuk diproses."),
-            format ? tr("Format ekspor terbaik di browser ini: {0}.", format.label) : tr("Browser ini tampaknya tidak mendukung ekspor video — coba Chrome, Edge, atau Firefox terbaru."),
-            tr("Video tidak pernah diunggah ke server — semua pemrosesan terjadi di perangkatmu."),
-          ]}
-        />
-      </div>
-    </div>
     </div>
   );
 }

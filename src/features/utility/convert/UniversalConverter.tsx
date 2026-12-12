@@ -370,7 +370,7 @@ export const UniversalConverter: React.FC = () => {
                 </div>
               )}
               {sourceFormat?.id === "video" && !isVideoConvertSupported() && (
-                <p className="text-xs text-amber-700 dark:text-amber-400 mt-2">{tr("Browser ini tidak mendukung konversi video (perlu MediaRecorder). Coba Chrome atau Edge terbaru.")}</p>
+                <p className="text-xs text-amber-700 dark:text-amber-400 mt-2">{tr("Browser ini belum mendukung WebCodecs yang dibutuhkan untuk konversi video. Coba Chrome, Edge, atau Safari terbaru di desktop.")}</p>
               )}
               {sourceFormat?.id === "gif" && (
                 <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">{tr("Hanya frame pertama dari GIF animasi yang dipakai sebagai gambar sumber.")}</p>

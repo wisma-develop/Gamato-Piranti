@@ -8,10 +8,7 @@
 // rather than reimplementing it — deliberately NOT modified, since it's
 // shared production code for several existing tools.
 import {
-  computeContainRect,
-  exportSegmentedVideo,
   extractAudioFromVideo,
-  getBestExportFormat,
   loadVideoMeta,
   sampleVideoFrames,
   type ExportProgressCallback,
@@ -23,36 +20,29 @@ import { tr } from "@/i18n";
 export const VIDEO_GIF_MAX_SECONDS = 15;
 
 export function isVideoConvertSupported(): boolean {
-  return getBestExportFormat() !== null;
+  return typeof VideoEncoder !== "undefined" && typeof VideoDecoder !== "undefined";
 }
 
 export function getVideoOutputExt(): string {
-  return getBestExportFormat()?.ext ?? "webm";
+  return "webm";
 }
 
-/** Re-encodes the whole source video, unchanged in content, through the browser's best available MediaRecorder format — a straightforward "convert this video" pass. */
+/** Mengonversi seluruh video (isi tidak berubah) ke WebM lewat mesin WebCodecs Gamato — bukan perekaman real-time. */
 export async function convertVideoFile(file: File, onProgress?: ExportProgressCallback): Promise<Blob> {
-  const format = getBestExportFormat();
-  if (!format) throw new Error(tr("Browser ini tidak mendukung konversi video (MediaRecorder). Coba Chrome atau Edge terbaru."));
-  const meta = await loadVideoMeta(file);
-  try {
-    // `exportSegmentedVideo` creates and drives its own internal <video>
-    // element (seeking/playing it through each segment) and hands it to
-    // `drawFrame` on every captured frame — we must draw FROM that same
-    // element, not a separately-created one, or the output would be blank
-    // or frozen since our own element would never be played/seeked.
-    const rect = computeContainRect(meta.width, meta.height, meta.width, meta.height);
-    return await exportSegmentedVideo({
-      sourceUrl: meta.url,
-      segments: [{ start: 0, end: meta.duration }],
-      outputWidth: meta.width,
-      outputHeight: meta.height,
-      drawFrame: (ctx, video) => ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h),
-      onProgress,
-    });
-  } finally {
-    URL.revokeObjectURL(meta.url);
-  }
+  if (!isVideoConvertSupported()) throw new Error(tr("Browser ini belum mendukung WebCodecs. Gunakan Chrome, Edge, atau Safari terbaru di desktop."));
+  const { renderVideo, probeVideoFile } = await import("@/lib/videoRender");
+  const info = await probeVideoFile(file);
+  if (!info.hasVideo) throw new Error(tr("File ini tidak berisi track video."));
+  const r = await renderVideo({
+    pieces: [{ source: file, start: 0, end: info.duration }],
+    width: info.width,
+    height: info.height,
+    fps: Math.min(60, Math.round(info.fps || 30)),
+    container: "webm",
+    includeAudio: info.hasAudio,
+    onProgress,
+  });
+  return r.blob;
 }
 
 export async function extractAudioFromVideoFile(file: File, onProgress?: ExportProgressCallback): Promise<Blob> {

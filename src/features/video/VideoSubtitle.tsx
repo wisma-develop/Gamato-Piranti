@@ -1,323 +1,313 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Captions, Upload, Plus, Trash2, Play, Pause, FileDown, Copy, ClipboardPaste, Volume2, VolumeX } from "lucide-react";
 import { VideoContainerPicker, useVideoContainerChoice } from "@/components/ui/VideoContainerPicker";
-import { finalizeVideoExport } from "@/lib/videoContainer";
-import { Captions, Upload, Download, Loader2, Plus, Trash2, FileText } from "lucide-react";
-import { cn } from "@/utils/cn";
 import { Dropzone } from "@/components/ui/Dropzone";
-import { GamatoPlayer } from "@/components/ui/GamatoPlayer";
 import { GamatoSlider } from "@/components/ui/GamatoSlider";
-import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
+import { GamatoSelect } from "@/components/ui/GamatoSelect";
 import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
+import { GamatoColorPicker } from "@/components/ui/GamatoColorPicker";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
-import { Btn, Input, Textarea, Select, Label } from "@/components/ui/primitives";
+import { Btn, Label } from "@/components/ui/primitives";
+import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
 import { useVideoFile } from "@/hooks/useVideoFile";
 import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
-import { wrapText } from "@/lib/businessDocCanvas";
-import { formatTime, exportSegmentedVideo, getBestExportFormat, type ExportFormat } from "@/lib/videoEngine";
-import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
+import { formatTime } from "@/lib/videoEngine";
+import { renderVideo } from "@/lib/videoRender";
+import { cn } from "@/utils/cn";
 import { tr } from "@/i18n";
+import { card, cap, FPS_OPTIONS, RES_OPTIONS, RenderProgress, ResultCard, RunButton, TimeField, fmtBytes, fmtClock, isVideoFile, pickFps, resolveContainer, scaledDims, useRenderJob } from "./videoKit";
+import { DEFAULT_CAP_STYLE, activeCaption, distributeScript, drawCaption, generateSrt, generateTxt, generateVtt, newCapId, parseSubtitles, type CapStyle, type Caption } from "./subtitleCore";
 
-type Caption = { id: string; start: number; end: number; text: string };
-type Position = "top" | "center" | "bottom";
-
-let capCounter = 0;
-const newCapId = () => `cap-${Date.now()}-${capCounter++}`;
-
-const pad = (n: number, len: number) => String(Math.max(0, Math.floor(n))).padStart(len, "0");
-
-function toSrtTimestamp(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  const ms = Math.round((sec - Math.floor(sec)) * 1000);
-  return `${pad(h, 2)}:${pad(m, 2)}:${pad(s, 2)},${pad(ms, 3)}`;
-}
-function toVttTimestamp(sec: number): string {
-  return toSrtTimestamp(sec).replace(",", ".");
-}
-function generateSrt(captions: Caption[]): string {
-  return captions.map((c, i) => `${i + 1}\n${toSrtTimestamp(c.start)} --> ${toSrtTimestamp(c.end)}\n${c.text}\n`).join("\n");
-}
-function generateVtt(captions: Caption[]): string {
-  return `WEBVTT\n\n${captions.map((c) => `${toVttTimestamp(c.start)} --> ${toVttTimestamp(c.end)}\n${c.text}\n`).join("\n")}`;
-}
-
-function drawCaptionOverlay(
-  ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
-  text: string,
-  style: { fontSize: number; color: string; background: boolean; position: Position }
-) {
-  if (!text.trim()) return;
-  const fontSize = style.fontSize;
-  ctx.font = `700 ${fontSize}px 'Alan Sans', sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const maxWidth = canvas.width * 0.88;
-  const lines = wrapText(ctx, text, maxWidth);
-  const lineHeight = fontSize * 1.3;
-  const totalH = lines.length * lineHeight;
-
-  let y: number;
-  if (style.position === "top") y = fontSize + 24;
-  else if (style.position === "center") y = canvas.height / 2 - totalH / 2 + lineHeight / 2;
-  else y = canvas.height - 28 - totalH + lineHeight / 2;
-
-  lines.forEach((line, i) => {
-    const ly = y + i * lineHeight;
-    if (style.background) {
-      const w = ctx.measureText(line).width + 28;
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
-      ctx.fillRect(canvas.width / 2 - w / 2, ly - lineHeight / 2 + 3, w, lineHeight - 6);
-    }
-    ctx.fillStyle = style.color;
-    ctx.fillText(line, canvas.width / 2, ly);
-  });
-}
+const SliderRow = ({ label, value, min, max, step = 1, suffix = "", onChange, id }: { label: string; value: number; min: number; max: number; step?: number; suffix?: string; onChange: (v: number) => void; id: string }) => (
+  <div data-testid={`st-${id}`}>
+    <div className="flex justify-between items-center mb-1">
+      <Label>{label}</Label>
+      <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{value}{suffix}</span>
+    </div>
+    <GamatoSlider min={min} max={max} step={step} value={value} onChange={onChange} aria-label={label} />
+  </div>
+);
 
 export function VideoSubtitle() {
-  const { meta, error: loadError, isLoading, load, reset } = useVideoFile();
-  const [captions, setCaptions] = useState<Caption[]>([]);
-  const [fontSize, setFontSize] = useState(28);
-  const [color, setColor] = useState("#ffffff");
-  const [background, setBackground] = useState(true);
-  const [position, setPosition] = useState<Position>("bottom");
+  const { meta, info, error: loadError, isLoading, load, reset } = useVideoFile();
+  const [caps, setCaps] = useState<Caption[]>([]);
+  const [st, setSt] = useState<CapStyle>(DEFAULT_CAP_STYLE);
   const [playhead, setPlayhead] = useState(0);
-  const [isExporting, setIsExporting] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
-  const [resultFormat, setResultFormat] = useState<ExportFormat | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [resH, setResH] = useState(0);
+  const [fpsChoice, setFpsChoice] = useState(0);
+  const [muted, setMuted] = useState(false);
   const [container, setContainer] = useVideoContainerChoice();
-  const [packing, setPacking] = useState(false);
-  const [exportNote, setExportNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [script, setScript] = useState("");
+  const [shift, setShift] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+  const job = useRenderJob();
 
-  const format = useMemo(() => getBestExportFormat(), []);
+  const hasAudio = info ? info.hasAudio : true;
+  const fps = info?.fps || 30;
 
   useEffect(() => {
     if (!meta) return;
-    setCaptions([{ id: newCapId(), start: 0, end: Math.min(3, meta.duration), text: tr("Tulis teks di sini…") }]);
-    setResultUrl(null);
-    setExportError(null);
+    setCaps([{ id: newCapId(), start: 0, end: Math.min(3, meta.duration), text: tr("Tulis teks di sini…") }]);
+    job.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta]);
 
-  const activeCaption = useMemo(() => captions.find((c) => playhead >= c.start && playhead <= c.end), [captions, playhead]);
+  const active = useMemo(() => activeCaption(caps, playhead), [caps, playhead]);
 
-  const handleFiles = (files: File[]) => {
-    const file = files.find((f) => f.type.startsWith("video/"));
-    if (file) load(file);
-  };
+  // pratinjau: kanvas overlay digambar dengan fungsi yang SAMA dengan ekspor
+  useEffect(() => {
+    const c = canvasRef.current;
+    const stage = stageRef.current;
+    if (!c || !stage || !meta) return;
+    const w = stage.clientWidth;
+    const h = Math.round((w * meta.height) / meta.width);
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    const ctx = c.getContext("2d")!;
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (active) drawCaption(ctx, active.text, c.width, c.height, st);
+  }, [active, st, meta, playhead]);
+
+  useEffect(() => {
+    document.fonts?.load?.(`700 20px "Alan Sans"`).catch(() => {});
+  }, []);
+
+  const baseName = meta?.file.name.replace(/\.[^.]+$/, "") || "video";
+  const out = meta ? scaledDims(meta.width, meta.height, resH) : { w: 0, h: 0 };
+
+  const patch = (id: string, p: Partial<Caption>) => setCaps((c) => c.map((x) => (x.id === id ? { ...x, ...p } : x)));
+  const setStKey = <K extends keyof CapStyle>(k: K, v: CapStyle[K]) => setSt((s) => ({ ...s, [k]: v }));
 
   const addCaption = () => {
     if (!meta) return;
-    const last = captions[captions.length - 1];
-    const start = last ? Math.min(meta.duration, last.end + 0.2) : playhead;
-    setCaptions((prev) => [...prev, { id: newCapId(), start, end: Math.min(meta.duration, start + 2), text: tr("Teks baru") }]);
+    const start = Math.min(playhead, Math.max(0, meta.duration - 0.5));
+    setCaps((c) => [...c, { id: newCapId(), start, end: Math.min(meta.duration, start + 2), text: tr("Teks baru") }].sort((a, b) => a.start - b.start));
   };
-  const updateCaption = (id: string, patch: Partial<Caption>) => setCaptions((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-  const removeCaption = (id: string) => setCaptions((prev) => prev.filter((c) => c.id !== id));
-
-  const downloadSubtitleFile = (kind: "srt" | "vtt") => {
-    if (!meta) return;
-    const content = kind === "srt" ? generateSrt(captions) : generateVtt(captions);
-    downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `${sanitizeFileName(meta.file.name.replace(/\.[^.]+$/, "")) || "video"}.${kind}`);
-  };
-
-  const runBurnInExport = async () => {
-    setExportNote(null);
-    if (!meta) return;
-    setIsExporting(true);
-    setExportError(null);
-    setProgress(0);
-    if (resultUrl) URL.revokeObjectURL(resultUrl);
-    setResultUrl(null);
-    try {
-      const blob = await exportSegmentedVideo({
-        sourceUrl: meta.url,
-        segments: [{ start: 0, end: meta.duration }],
-        outputWidth: meta.width,
-        outputHeight: meta.height,
-        drawFrame: (ctx, video, canvas) => {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const cap = captions.find((c) => video.currentTime >= c.start && video.currentTime <= c.end);
-          if (cap) drawCaptionOverlay(ctx, canvas, cap.text, { fontSize, color, background, position });
-        },
-        onProgress: setProgress,
-      });
-      setPacking(true);
-
-      setProgress(0);
-
-      const fin = await finalizeVideoExport(blob, getBestExportFormat()!, container, setProgress);
-
-      setExportNote(fin.note ?? null);
-
-      setResultFormat(fin.fmt);
-
-      setResultUrl(URL.createObjectURL(fin.blob));
-    } catch (err: any) {
-      setExportError(err?.message || tr("Gagal membakar teks ke video."));
-    } finally {
-      setIsExporting(false);
-      setPacking(false);
+  const seek = (t: number) => {
+    const v = videoRef.current;
+    if (v) {
+      v.pause();
+      v.currentTime = Math.min(Math.max(0, t), meta?.duration ?? t);
     }
+    setPlayhead(t);
   };
 
-  const downloadResult = async () => {
-    if (!resultUrl || !resultFormat || !meta) return;
-    const res = await fetch(resultUrl);
-    const blob = await res.blob();
-    downloadBlob(blob, `${sanitizeFileName(meta.file.name.replace(/\.[^.]+$/, "")) || "video"}-cc.${resultFormat.ext}`);
+  const doImport = async (f: File | undefined) => {
+    if (!f) return;
+    const txt = await f.text();
+    const r = parseSubtitles(txt);
+    if (!r.captions.length) {
+      setNote(tr("Tidak ada caption yang bisa dibaca dari file ini. Pastikan formatnya SRT atau VTT."));
+      return;
+    }
+    setCaps(r.captions);
+    setNote(tr("{0} caption diimpor{1}.", r.captions.length, r.skipped ? tr(" ({0} blok dilewati karena rusak)", r.skipped) : ""));
   };
+
+  const shiftAll = () => {
+    if (!meta || !shift) return;
+    setCaps((c) => c.map((x) => ({ ...x, start: Math.max(0, x.start + shift), end: Math.max(0.05, x.end + shift) })).filter((x) => x.start < meta.duration));
+    setNote(tr("Semua caption digeser {0} detik.", shift));
+  };
+
+  const dl = (kind: "srt" | "vtt" | "txt") => {
+    const content = kind === "srt" ? generateSrt(caps) : kind === "vtt" ? generateVtt(caps) : generateTxt(caps);
+    downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `${sanitizeFileName(baseName)}.${kind}`);
+  };
+
+  const runBurn = async () => {
+    if (!meta) return;
+    await document.fonts?.load?.(`700 24px "Alan Sans"`).catch(() => {});
+    const sorted = [...caps].sort((a, b) => a.start - b.start);
+    await job.run((c, onP) =>
+      renderVideo({
+        pieces: [{ source: meta.file, start: 0, end: meta.duration, mute: muted || !hasAudio }],
+        width: out.w,
+        height: out.h,
+        fps: pickFps(fps, fpsChoice),
+        container: resolveContainer(container, meta.file),
+        includeAudio: !muted && hasAudio,
+        overlay: (ctx, t, W, H) => {
+          const cap = activeCaption(sorted, t);
+          if (cap) drawCaption(ctx, cap.text, W, H, st);
+        },
+        signal: c,
+        onProgress: onP,
+      })
+    );
+  };
+
+  const handleFiles = (files: File[]) => {
+    const f = files.find(isVideoFile);
+    if (f) load(f);
+  };
+  const posBtn = (v: CapStyle["position"], label: string) => (
+    <button key={v} type="button" role="radio" aria-checked={st.position === v} data-testid={`pos-${v}`} onClick={() => setStKey("position", v)} className={cn("py-2 rounded-xl text-xs font-bold border-2", st.position === v ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300")}>{label}</button>
+  );
+  const ta = "w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 resize-y focus:outline-none focus:ring-2 focus:ring-indigo-500/20";
 
   return (
     <div className="space-y-4">
-      <GamatoDesktopRecommended toolName={tr("Teks & Subtitle Video")} />
+      <GamatoDesktopRecommended toolName="Teks & Subtitle" />
       <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
-      <div className="space-y-4">
-        {!meta ? (
-          <Dropzone
-            onFiles={handleFiles}
-            accept="video/*"
-            multiple={false}
-            label={isLoading ? tr("Memuat video…") : tr("Drop video di sini")}
-            sublabel={tr("MP4, WebM, MOV — diproses langsung di browser")}
-            icon={<Upload className="w-8 h-8" />}
-          />
-        ) : (
-          <>
-            <div className="relative rounded-2xl overflow-hidden shadow-sm">
-              <GamatoPlayer src={meta.url} label={meta.file.name} onTimeUpdate={setPlayhead} />
-              {activeCaption && (
-                <div
-                  className={cn(
-                    "absolute inset-x-0 z-20 flex justify-center px-6 pointer-events-none",
-                    position === "top" ? "top-6" : position === "center" ? "top-1/2 -translate-y-1/2" : "bottom-6"
-                  )}
-                >
-                  <span
-                    className={cn("font-bold text-center rounded-lg px-3 py-1", background && "bg-black/55")}
-                    style={{ color, fontSize: `${Math.round(fontSize * 0.6)}px` }}
-                  >
-                    {activeCaption.text}
-                  </span>
+        <div className="space-y-4">
+          {!meta ? (
+            <Dropzone onFiles={handleFiles} accept="video/*" multiple={false} label={isLoading ? tr("Memuat video…") : tr("Drop video di sini")} sublabel={tr("MP4, WebM, MOV — diproses langsung di browser")} icon={<Upload className="w-8 h-8" />} />
+          ) : (
+            <>
+              <div className={card}>
+                <div ref={stageRef} className="relative w-full bg-black rounded-xl overflow-hidden" style={{ aspectRatio: `${meta.width}/${meta.height}` }} data-testid="sub-stage">
+                  <video ref={videoRef} src={meta.url} muted={muted} playsInline onTimeUpdate={(e) => setPlayhead(e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} className="absolute inset-0 w-full h-full" />
+                  <canvas ref={canvasRef} aria-hidden="true" data-testid="sub-overlay" className="absolute inset-0 w-full h-full pointer-events-none" style={{ display: "block" }} />
                 </div>
-              )}
-            </div>
+                <div className="flex items-center gap-3">
+                  <button type="button" onClick={() => { const v = videoRef.current; if (v) (v.paused ? v.play() : v.pause()); }} aria-label={playing ? tr("Jeda") : tr("Putar")} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"><>{playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}</></button>
+                  <div className="flex-1"><GamatoSlider min={0} max={meta.duration} step={0.01} value={Math.min(playhead, meta.duration)} onChange={seek} aria-label={tr("Posisi pratinjau")} /></div>
+                  <span className="text-xs font-mono text-slate-600 dark:text-slate-300 w-16 text-right" data-testid="playhead">{fmtClock(playhead)}</span>
+                </div>
+              </div>
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Daftar Teks")}</p>
-              {captions.map((cap) => (
-                <div key={cap.id} className="border border-slate-200 dark:border-slate-700 rounded-xl p-3 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <Textarea value={cap.text} onChange={(e) => updateCaption(cap.id, { text: e.target.value })} rows={1} className="flex-1 text-sm" />
-                    <button type="button" onClick={() => removeCaption(cap.id)} className="p-2 text-slate-400 hover:text-red-500 shrink-0">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input type="number" min={0} step={0.1} value={cap.start.toFixed(1)} onChange={(e) => updateCaption(cap.id, { start: parseFloat(e.target.value) || 0 })} className="text-xs py-1.5" />
-                    <Input type="number" min={0} step={0.1} value={cap.end.toFixed(1)} onChange={(e) => updateCaption(cap.id, { end: parseFloat(e.target.value) || 0 })} className="text-xs py-1.5" />
+              <div className={card}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className={cap}>{tr("Caption ({0})", caps.length)}</p>
+                  <div className="flex gap-2 flex-wrap">
+                    <input ref={importRef} type="file" accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain" className="hidden" data-testid="import-sub" onChange={(e) => { doImport(e.target.files?.[0]); e.target.value = ""; }} />
+                    <Btn variant="secondary" className="text-xs gap-1.5" onClick={() => importRef.current?.click()}><Upload className="w-3.5 h-3.5" />{tr("Impor SRT/VTT")}</Btn>
+                    <Btn variant="secondary" className="text-xs gap-1.5" onClick={addCaption} data-testid="add-caption"><Plus className="w-3.5 h-3.5" />{tr("Tambah di posisi sekarang")}</Btn>
                   </div>
                 </div>
-              ))}
-              <Btn onClick={addCaption} variant="secondary" className="w-full gap-2 text-sm">
-                <Plus className="w-4 h-4" />
-                {tr("Tambah Teks di Posisi Video Saat Ini")}
-              </Btn>
-            </div>
+                {note && <p className="text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 rounded-lg px-3 py-2" role="status" data-testid="sub-note">{note}</p>}
+                <div className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
+                  {caps.map((c, i) => (
+                    <div key={c.id} data-testid="caption-row" className={cn("rounded-xl border p-3 space-y-2", active?.id === c.id ? "border-indigo-400 bg-indigo-50/50 dark:bg-indigo-500/5" : "border-slate-200 dark:border-slate-700")}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 w-5">{i + 1}</span>
+                        <TimeField label={tr("Mulai caption {0}", i + 1)} value={c.start} max={meta.duration} onCommit={(v) => patch(c.id, { start: v, end: Math.max(c.end, v + 0.1) })} />
+                        <span className="text-slate-400 text-xs">→</span>
+                        <TimeField label={tr("Akhir caption {0}", i + 1)} value={c.end} max={meta.duration} min={c.start + 0.05} onCommit={(v) => patch(c.id, { end: v })} />
+                        <button type="button" aria-label={tr("Duplikat caption")} onClick={() => setCaps((l) => [...l, { ...c, id: newCapId(), start: Math.min(meta.duration - 0.1, c.end), end: Math.min(meta.duration, c.end + (c.end - c.start)) }].sort((a, b) => a.start - b.start))} className="p-1.5 text-slate-500 hover:text-indigo-600"><Copy className="w-4 h-4" /></button>
+                        <button type="button" aria-label={tr("Hapus caption")} onClick={() => setCaps((l) => l.filter((x) => x.id !== c.id))} className="p-1.5 text-slate-500 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                      <textarea rows={2} aria-label={tr("Teks caption {0}", i + 1)} value={c.text} onChange={(e) => patch(c.id, { text: e.target.value })} className={ta} />
+                      <div className="flex gap-3 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        <button type="button" onClick={() => patch(c.id, { start: Math.min(playhead, c.end - 0.05) })}>{tr("Mulai = posisi sekarang")}</button>
+                        <button type="button" onClick={() => patch(c.id, { end: Math.max(playhead, c.start + 0.05) })}>{tr("Akhir = posisi sekarang")}</button>
+                        <button type="button" onClick={() => seek(c.start)}>{tr("Lompat ke sini")}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <details className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+                  <summary className="text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer flex items-center gap-2"><ClipboardPaste className="w-4 h-4" />{tr("Tempel naskah → caption otomatis")}</summary>
+                  <div className="space-y-2 mt-3">
+                    <textarea rows={5} value={script} onChange={(e) => setScript(e.target.value)} aria-label={tr("Naskah")} placeholder={tr("Satu baris = satu caption. Waktu dibagi sebanding panjang teks di seluruh durasi video.")} className={ta} data-testid="script-input" />
+                    <Btn variant="secondary" className="text-xs" data-testid="script-apply" disabled={!script.trim()} onClick={() => { setCaps(distributeScript(script, 0, meta.duration)); setNote(tr("Caption dibuat dari naskah.")); }}>{tr("Buat caption dari naskah")}</Btn>
+                  </div>
+                </details>
+                <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                  <div>
+                    <Label>{tr("Geser semua waktu (detik, boleh negatif)")}</Label>
+                    <input type="number" step={0.1} value={shift} onChange={(e) => setShift(parseFloat(e.target.value) || 0)} aria-label={tr("Geser waktu")} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100" data-testid="shift-input" />
+                  </div>
+                  <Btn variant="secondary" className="text-xs" onClick={shiftAll} disabled={!shift} data-testid="shift-apply">{tr("Terapkan")}</Btn>
+                </div>
+              </div>
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Gaya Teks")}</p>
-              <div className="grid grid-cols-2 gap-3">
+              <div className={card}>
+                <p className={cap}>{tr("Gaya teks")}</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <GamatoSelect label={tr("Font")} value={st.family} onChange={(e) => setStKey("family", e.target.value as CapStyle["family"])}>
+                    <option value="alan">Alan Sans</option>
+                    <option value="sans">Arial / Sans-serif</option>
+                    <option value="serif">Georgia / Serif</option>
+                    <option value="mono">Courier / Monospace</option>
+                    <option value="impact">Impact</option>
+                  </GamatoSelect>
+                  <SliderRow id="size" label={tr("Ukuran (% tinggi)")} value={st.size} min={2} max={14} step={0.5} suffix="%" onChange={(v) => setStKey("size", v)} />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                  <GamatoCheckbox checked={st.bold} onChange={(v) => setStKey("bold", v)} label={tr("Tebal")} />
+                  <GamatoCheckbox checked={st.italic} onChange={(v) => setStKey("italic", v)} label={tr("Miring")} />
+                  <GamatoCheckbox checked={st.upper} onChange={(v) => setStKey("upper", v)} label={tr("HURUF BESAR")} />
+                  <GamatoCheckbox checked={st.shadow} onChange={(v) => setStKey("shadow", v)} label={tr("Bayangan")} />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <GamatoColorPicker value={st.color} onChange={(v) => setStKey("color", v)} label={tr("Warna teks")} />
+                  <div className="space-y-2">
+                    <GamatoCheckbox checked={st.outline} onChange={(v) => setStKey("outline", v)} label={tr("Garis tepi")} testId="outline-toggle" />
+                    {st.outline && <GamatoColorPicker value={st.outlineColor} onChange={(v) => setStKey("outlineColor", v)} label={tr("Warna garis tepi")} />}
+                  </div>
+                  <div className="space-y-2">
+                    <GamatoCheckbox checked={st.box} onChange={(v) => setStKey("box", v)} label={tr("Kotak latar")} testId="box-toggle" />
+                    {st.box && <GamatoColorPicker value={st.boxColor} onChange={(v) => setStKey("boxColor", v)} label={tr("Warna kotak")} />}
+                  </div>
+                </div>
+                {st.outline && <SliderRow id="outw" label={tr("Tebal garis tepi")} value={st.outlineWidth} min={5} max={100} suffix="%" onChange={(v) => setStKey("outlineWidth", v)} />}
+                {st.box && <SliderRow id="boxo" label={tr("Opasitas kotak")} value={st.boxOpacity} min={10} max={100} suffix="%" onChange={(v) => setStKey("boxOpacity", v)} />}
                 <div>
-                  <Label>{tr("Ukuran Font")}</Label>
-                  <div className="mt-2"><GamatoSlider min={16} max={56} value={fontSize} onChange={setFontSize} aria-label={tr("Ukuran font")} /></div>
-                </div>
-                <Select label={tr("Posisi")} value={position} onChange={(e) => setPosition(e.target.value as Position)}>
-                  <option value="bottom">{tr("Bawah")}</option>
-                  <option value="center">{tr("Tengah")}</option>
-                  <option value="top">{tr("Atas")}</option>
-                </Select>
-              </div>
-              <div className="flex items-center gap-4">
-                <GamatoColorPicker label={tr("Warna")} value={color} onChange={setColor} />
-                <GamatoCheckbox checked={background} onChange={setBackground} label={tr("Latar belakang gelap")} />
-              </div>
-            </div>
-
-            {resultUrl && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Hasil (Teks Dibakar ke Video)")}</p>
-                <GamatoPlayer src={resultUrl} compact />
-                <Btn onClick={downloadResult} className="w-full gap-2">
-                  <Download className="w-4 h-4" />
-                  {tr("Unduh Video (")}{resultFormat?.label})
-                </Btn>
-              </div>
-            )}
-          </>
-        )}
-
-        {loadError && <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
-        {exportError && <p className="text-sm text-red-600 dark:text-red-400">{exportError}</p>}
-      </div>
-
-      <div className="space-y-4 lg:sticky lg:top-24">
-        {meta && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-            <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{meta.file.name}</p>
-            <p className="text-sm text-slate-500 dark:text-slate-400">{tr("{0} · {1} teks", formatTime(meta.duration), captions.length)}</p>
-
-            <div className="space-y-2 pt-1">
-              <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Ekspor Ringan")}</p>
-              <Btn onClick={() => downloadSubtitleFile("srt")} variant="secondary" className="w-full gap-2 text-sm">
-                <FileText className="w-4 h-4" />
-                {tr("Unduh .SRT")}
-              </Btn>
-              <Btn onClick={() => downloadSubtitleFile("vtt")} variant="secondary" className="w-full gap-2 text-sm">
-                <FileText className="w-4 h-4" />
-                {tr("Unduh .VTT")}
-              </Btn>
-              <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Instan, video asli tidak diubah — tinggal muat file ini di media player atau platform upload.")}</p>
-            </div>
-
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Atau Bakar ke Video")}</p>
-              {isExporting && (
-                <div className="space-y-1.5">
-                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
+                  <Label>{tr("Posisi")}</Label>
+                  <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={tr("Posisi")}>
+                    {posBtn("top", tr("Atas"))}{posBtn("middle", tr("Tengah"))}{posBtn("bottom", tr("Bawah"))}
                   </div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500">{packing ? tr("Mengemas ke {0}…", container === "asli" ? tr("format asli") : container.toUpperCase()) : tr("Memproses…")} {Math.round(progress * 100)}%</p>
                 </div>
-              )}
-              <VideoContainerPicker value={container} onChange={setContainer} disabled={isExporting} />
-              {exportNote && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{exportNote}</p>}
-              <Btn onClick={runBurnInExport} disabled={isExporting || !captions.length || !format} className="w-full gap-2">
-                {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Captions className="w-4 h-4" />}
-                {isExporting ? tr("Memproses…") : tr("Bakar & Ekspor Video")}
-              </Btn>
-            </div>
-            <button type="button" onClick={reset} className="w-full text-xs text-slate-400 hover:text-red-500 font-semibold">
-              {tr("Ganti Video")}
-            </button>
-          </div>
-        )}
+                {st.position !== "middle" && <SliderRow id="margin" label={tr("Jarak dari tepi")} value={st.margin} min={1} max={30} step={0.5} suffix="%" onChange={(v) => setStKey("margin", v)} />}
+                <button type="button" onClick={() => setMuted((v) => !v)} disabled={!hasAudio} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 font-medium disabled:opacity-50">
+                  {muted || !hasAudio ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {!hasAudio ? tr("Video ini tidak punya audio") : muted ? tr("Audio dibisukan") : tr("Audio disertakan")}
+                </button>
+              </div>
 
-        <ToolInfoPanel
-          icon={<Captions className="w-5 h-5" />}
-          label={tr("Teks & Subtitle (CC)")}
-          desc={tr("Caption manual dengan dua cara ekspor")}
-          points={[
-            tr("File .SRT/.VTT paling ringan dan instan — cocok kalau platform tujuan (YouTube, dll) mendukung subtitle terpisah."),
-            tr("Bakar ke video kalau butuh teks permanen menyatu dengan gambar (untuk Reels/TikTok/WhatsApp Status)."),
-            tr("Belum ada transkripsi otomatis — teks & waktunya diisi manual sesuai video."),
-          ]}
-        />
+              <ResultCard job={job} baseName={baseName} suffix="subtitle" />
+            </>
+          )}
+          {loadError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
+          {job.error && <p role="alert" className="text-sm text-red-600 dark:text-red-400" data-testid="export-error">{job.error}</p>}
+        </div>
+
+        <div className="space-y-4 lg:sticky lg:top-24">
+          {meta && (
+            <div className={card}>
+              <p className={cap}>{meta.file.name}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">{tr("{0}×{1} · {2}", meta.width, meta.height, formatTime(meta.duration))} · {fmtBytes(meta.file.size)}</p>
+              <div className="grid grid-cols-3 gap-2">
+                <Btn variant="secondary" className="text-xs gap-1" onClick={() => dl("srt")} disabled={!caps.length} data-testid="dl-srt"><FileDown className="w-3.5 h-3.5" />SRT</Btn>
+                <Btn variant="secondary" className="text-xs gap-1" onClick={() => dl("vtt")} disabled={!caps.length} data-testid="dl-vtt"><FileDown className="w-3.5 h-3.5" />VTT</Btn>
+                <Btn variant="secondary" className="text-xs gap-1" onClick={() => dl("txt")} disabled={!caps.length} data-testid="dl-txt"><FileDown className="w-3.5 h-3.5" />TXT</Btn>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <GamatoSelect label={tr("Resolusi")} value={String(resH)} onChange={(e) => setResH(Number(e.target.value))}>
+                  {RES_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </GamatoSelect>
+                <GamatoSelect label={tr("Frame rate")} value={String(fpsChoice)} onChange={(e) => setFpsChoice(Number(e.target.value))}>
+                  {FPS_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </GamatoSelect>
+              </div>
+              <VideoContainerPicker value={container} onChange={setContainer} disabled={job.running} />
+              <RenderProgress job={job} />
+              <RunButton job={job} onClick={runBurn} disabled={!caps.length} icon={<Captions className="w-4 h-4" />}>{tr("Bakar ke Video & Ekspor")}</RunButton>
+              <button type="button" onClick={() => { job.clear(); reset(); }} className="w-full text-xs text-slate-500 hover:text-red-500 font-semibold">{tr("Ganti Video")}</button>
+            </div>
+          )}
+          <ToolInfoPanel
+            icon={<Captions className="w-5 h-5" />}
+            label={tr("Teks & Subtitle")}
+            desc={tr("Caption bertempo — ekspor file atau bakar ke video")}
+            points={[
+              tr("Pratinjau teks digambar dengan mesin yang sama dengan hasil ekspor."),
+              tr("Impor/ekspor SRT & VTT, geser sinkronisasi, dan buat caption dari naskah."),
+              tr("Video tidak pernah diunggah ke server — semua pemrosesan terjadi di perangkatmu."),
+            ]}
+          />
+        </div>
       </div>
-    </div>
     </div>
   );
 }
