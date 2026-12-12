@@ -64,19 +64,19 @@ export interface ConvertOptions {
   frameRate?: number;
 }
 
-const VIDEO_PREF: Record<VideoContainer, string[]> = {
+export const VIDEO_PREF: Record<VideoContainer, string[]> = {
   mp4: ["avc", "vp9", "av1"],
   mov: ["avc", "vp9", "av1"],
   webm: ["vp9", "vp8", "av1"],
 };
-const AUDIO_PREF: Record<VideoContainer, string[]> = {
+export const AUDIO_PREF: Record<VideoContainer, string[]> = {
   mp4: ["aac", "opus"],
   mov: ["aac", "opus"],
   webm: ["opus", "vorbis"],
 };
 
 let aacRegistered = false;
-async function ensureAacEncoder(mb: typeof import("mediabunny")): Promise<boolean> {
+export async function ensureAacEncoder(mb: typeof import("mediabunny")): Promise<boolean> {
   if (await mb.canEncodeAudio("aac")) return true;
   try {
     if (!aacRegistered) {

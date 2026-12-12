@@ -97,39 +97,7 @@ function newAudioContext(): AudioContext {
   return new Ctor();
 }
 
-type RecordingHandle = { stop: () => void; result: Promise<Blob> };
 
-function startRecording(canvas: HTMLCanvasElement, audioStream: MediaStream | null, format: ExportFormat, fps: number, bitrates?: { video?: number; audio?: number }): RecordingHandle {
-  const canvasStream = (canvas as any).captureStream(fps) as MediaStream;
-  const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
-  if (audioStream) tracks.push(...audioStream.getAudioTracks());
-  const combined = new MediaStream(tracks);
-
-  const recorderOpts: MediaRecorderOptions = { mimeType: format.mimeType };
-  if (bitrates?.video) recorderOpts.videoBitsPerSecond = Math.round(bitrates.video);
-  if (bitrates?.audio) recorderOpts.audioBitsPerSecond = Math.round(bitrates.audio);
-  const recorder = new MediaRecorder(combined, recorderOpts);
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-
-  const result = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: format.mimeType.split(";")[0] }));
-    recorder.onerror = (e: any) => reject(new Error(e?.error?.message || tr("Perekaman video gagal.")));
-  });
-
-  recorder.start(250);
-
-  return {
-    stop: () => {
-      if (recorder.state !== "inactive") recorder.stop();
-    },
-    result,
-  };
-}
-
-/** Drives a draw loop via requestAnimationFrame until `shouldContinue()` returns false. */
 function runRenderLoop(opts: { shouldContinue: () => boolean; onFrame: () => void; onDone: () => void }) {
   let cancelled = false;
   const loop = () => {
@@ -167,99 +135,6 @@ async function waitSeeked(video: HTMLVideoElement, time: number): Promise<void> 
 }
 
 export type ExportProgressCallback = (progress: number) => void;
-
-/**
- * Exports one or more "keep" segments of a single source video, played back to back into one
- * continuous recording. A simple trim is just one segment; a multi-cut edit (remove unwanted
- * parts) is several segments — both share this exact same export path.
- */
-export async function exportSegmentedVideo(opts: {
-  sourceUrl: string;
-  segments: { start: number; end: number }[];
-  outputWidth: number;
-  outputHeight: number;
-  fps?: number;
-  drawFrame: (ctx: CanvasRenderingContext2D, video: HTMLVideoElement, canvas: HTMLCanvasElement) => void;
-  includeAudio?: boolean;
-  onProgress?: ExportProgressCallback;
-  /** Optional encoder tuning (used by the video compressor). */
-  videoBitsPerSecond?: number;
-  audioBitsPerSecond?: number;
-  format?: ExportFormat;
-  /** Set `.cancelled = true` to abort; the promise then rejects with "Dibatalkan." */
-  signal?: { cancelled: boolean };
-  /** Keep source audio audible on the speakers while exporting (default true). */
-  monitorAudio?: boolean;
-}): Promise<Blob> {
-  const { sourceUrl, segments, outputWidth, outputHeight, fps = 30, drawFrame, includeAudio = true, onProgress, signal } = opts;
-  if (!segments.length) throw new Error(tr("Tidak ada bagian video yang dipilih."));
-  if (!isVideoExportSupported()) {
-    throw new Error(tr("Browser ini tidak mendukung perekaman video (MediaRecorder/captureStream). Coba Chrome, Edge, atau Firefox versi terbaru."));
-  }
-  const format = opts.format ?? getBestExportFormat();
-  if (!format) throw new Error(tr("Browser ini tidak mendukung format ekspor video apa pun."));
-
-  const video = createOffscreenVideo(sourceUrl);
-  video.muted = !includeAudio;
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error(tr("Gagal memuat video untuk diekspor.")));
-  });
-
-  const canvas = document.createElement("canvas");
-  canvas.width = outputWidth;
-  canvas.height = outputHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error(tr("Canvas 2D tidak didukung di browser ini."));
-
-  let audioCtx: AudioContext | null = null;
-  let audioStream: MediaStream | null = null;
-  if (includeAudio) {
-    try {
-      audioCtx = newAudioContext();
-      if (audioCtx.state === "suspended") await audioCtx.resume();
-      audioStream = createAudioStreamFromVideo(video, audioCtx, opts.monitorAudio !== false);
-    } catch {
-      audioStream = null;
-    }
-  }
-
-  const totalDuration = segments.reduce((s, seg) => s + Math.max(0, seg.end - seg.start), 0);
-  const handle = startRecording(canvas, audioStream, format, fps, { video: opts.videoBitsPerSecond, audio: opts.audioBitsPerSecond });
-  let elapsedBefore = 0;
-
-  try {
-    for (const seg of segments) {
-      await waitSeeked(video, seg.start);
-      await video.play();
-      const segStart = seg.start;
-      const segEnd = seg.end;
-      const before = elapsedBefore;
-      await new Promise<void>((resolve) => {
-        runRenderLoop({
-          shouldContinue: () => !signal?.cancelled && !video.ended && video.currentTime < segEnd,
-          onFrame: () => {
-            drawFrame(ctx, video, canvas);
-            onProgress?.(Math.min(1, (before + (video.currentTime - segStart)) / Math.max(0.001, totalDuration)));
-          },
-          onDone: () => {
-            video.pause();
-            resolve();
-          },
-        });
-      });
-      elapsedBefore += segEnd - segStart;
-    }
-    onProgress?.(1);
-  } finally {
-    handle.stop();
-  }
-
-  const blob = await handle.result;
-  audioCtx?.close().catch(() => {});
-  if (signal?.cancelled) throw new Error("Dibatalkan.");
-  return blob;
-}
 
 const AUDIO_CANDIDATE_FORMATS: ExportFormat[] = [
   { mimeType: "audio/webm;codecs=opus", ext: "webm", label: tr("WebM Audio (Opus)") },
@@ -337,32 +212,6 @@ export async function extractAudioFromVideo(opts: {
 }
 
 /** Grabs a single frame from a video at a given time as a PNG image. */
-export async function captureVideoFrame(sourceUrl: string, atTime: number): Promise<Blob> {
-  const video = createOffscreenVideo(sourceUrl);
-  video.muted = true;
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error(tr("Gagal memuat video untuk mengambil thumbnail.")));
-  });
-  await waitSeeked(video, atTime);
-
-  const canvas = document.createElement("canvas");
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error(tr("Canvas 2D tidak didukung di browser ini."));
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error(tr("Gagal membuat gambar dari video.")));
-    }, "image/png");
-  });
-}
-
-export type MergeClip = { sourceUrl: string; start: number; end: number };
-export type TransitionType = "cut" | "fade";
 
 export interface FrameSampleResult {
   imageData: ImageData;
@@ -387,182 +236,22 @@ export async function sampleVideoFrames(opts: {
   onProgress?: (fraction: number) => void;
 }): Promise<FrameSampleResult[]> {
   const { sourceUrl, start, end, fps, maxWidth, onProgress } = opts;
-  const video = createOffscreenVideo(sourceUrl);
-  video.muted = true;
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error(tr("Gagal memuat video untuk diambil frame-nya.")));
-  });
-
-  const srcW = video.videoWidth || 1;
-  const srcH = video.videoHeight || 1;
-  const scale = maxWidth && srcW > maxWidth ? maxWidth / srcW : 1;
-  const outW = Math.max(1, Math.round(srcW * scale));
-  const outH = Math.max(1, Math.round(srcH * scale));
-
-  const canvas = document.createElement("canvas");
-  canvas.width = outW;
-  canvas.height = outH;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error(tr("Canvas 2D tidak didukung di browser ini."));
-
-  const clampedEnd = Math.min(end, video.duration || end);
-  const duration = Math.max(0, clampedEnd - start);
+  // Frame dibaca langsung dari data video (WebCodecs) — akurat per-frame dan jauh lebih cepat daripada seek <video>.
+  const { grabFrames } = await import("@/lib/videoRender");
+  const blob = await (await fetch(sourceUrl)).blob();
+  const duration = Math.max(0, end - start);
   const frameInterval = 1 / Math.max(1, fps);
   const frameCount = Math.max(1, Math.round(duration / frameInterval));
   const delayMs = Math.round(frameInterval * 1000);
-
+  const times = Array.from({ length: frameCount }, (_, i) => Math.min(Math.max(start, end - 0.001), start + i * frameInterval));
+  const canvases = await grabFrames(blob, times, { maxWidth, onProgress: (f) => onProgress?.(f * 0.9) });
   const frames: FrameSampleResult[] = [];
-  for (let i = 0; i < frameCount; i++) {
-    const t = Math.min(clampedEnd, start + i * frameInterval);
-    await waitSeeked(video, t);
-    ctx.clearRect(0, 0, outW, outH);
-    ctx.drawImage(video, 0, 0, outW, outH);
-    frames.push({ imageData: ctx.getImageData(0, 0, outW, outH), delayMs });
-    onProgress?.((i + 1) / frameCount);
+  for (let i = 0; i < canvases.length; i++) {
+    const c = canvases[i];
+    frames.push({ imageData: c.getContext("2d")!.getImageData(0, 0, c.width, c.height), delayMs });
+    // lepaskan memori kanvas segera
+    c.width = c.height = 0;
+    onProgress?.(0.9 + ((i + 1) / canvases.length) * 0.1);
   }
   return frames;
-}
-
-/** Exports multiple different source clips back to back, with an optional crossfade at each boundary. */
-export async function exportMergedVideo(opts: {
-  clips: MergeClip[];
-  transition: TransitionType;
-  transitionDuration: number;
-  outputWidth: number;
-  outputHeight: number;
-  fps?: number;
-  includeAudio?: boolean;
-  onProgress?: ExportProgressCallback;
-}): Promise<Blob> {
-  const { clips, transition, outputWidth, outputHeight, fps = 30, includeAudio = true, onProgress } = opts;
-  const transitionDuration = Math.max(0.05, opts.transitionDuration);
-  if (!clips.length) throw new Error(tr("Tidak ada klip untuk digabung."));
-  if (!isVideoExportSupported()) {
-    throw new Error(tr("Browser ini tidak mendukung perekaman video (MediaRecorder/captureStream). Coba Chrome, Edge, atau Firefox versi terbaru."));
-  }
-  const format = getBestExportFormat();
-  if (!format) throw new Error(tr("Browser ini tidak mendukung format ekspor video apa pun."));
-
-  const canvas = document.createElement("canvas");
-  canvas.width = outputWidth;
-  canvas.height = outputHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error(tr("Canvas 2D tidak didukung di browser ini."));
-
-  let audioCtx: AudioContext | null = null;
-  let sharedDest: MediaStreamAudioDestinationNode | null = null;
-  if (includeAudio) {
-    try {
-      audioCtx = newAudioContext();
-      if (audioCtx.state === "suspended") await audioCtx.resume();
-      sharedDest = audioCtx.createMediaStreamDestination();
-    } catch {
-      audioCtx = null;
-      sharedDest = null;
-    }
-  }
-
-  const prepared: HTMLVideoElement[] = [];
-  for (const clip of clips) {
-    const v = createOffscreenVideo(clip.sourceUrl);
-    v.muted = !includeAudio;
-    await new Promise<void>((resolve, reject) => {
-      v.onloadedmetadata = () => resolve();
-      v.onerror = () => reject(new Error(tr("Gagal memuat salah satu klip.")));
-    });
-    if (includeAudio && audioCtx && sharedDest) {
-      try {
-        const source = audioCtx.createMediaElementSource(v);
-        source.connect(sharedDest);
-        source.connect(audioCtx.destination);
-      } catch {
-        // Continue silently for this clip if it can't be routed into the audio graph.
-      }
-    }
-    prepared.push(v);
-  }
-
-  const totalDuration = clips.reduce((sum, c, i) => {
-    const dur = Math.max(0, c.end - c.start);
-    const overlap = transition === "fade" && i < clips.length - 1 ? Math.min(transitionDuration, dur) : 0;
-    return sum + dur - overlap;
-  }, 0);
-
-  const handle = startRecording(canvas, sharedDest?.stream ?? null, format, fps);
-  let elapsed = 0;
-  let carryOver: HTMLVideoElement | null = null;
-
-  try {
-    for (let i = 0; i < clips.length; i++) {
-      const clip = clips[i];
-      const video = prepared[i];
-      const isLast = i === clips.length - 1;
-      const nextVideo = isLast ? null : prepared[i + 1];
-      const nextClip = isLast ? null : clips[i + 1];
-      const hasFade = transition === "fade" && !isLast && Math.max(0, clip.end - clip.start) > transitionDuration;
-      const mainEnd = hasFade ? clip.end - transitionDuration : clip.end;
-
-      if (carryOver !== video) {
-        await waitSeeked(video, clip.start);
-        await video.play();
-      }
-      carryOver = null;
-
-      const mainStartRef = video.currentTime;
-      await new Promise<void>((resolve) => {
-        runRenderLoop({
-          shouldContinue: () => !video.ended && video.currentTime < mainEnd,
-          onFrame: () => {
-            ctx.fillStyle = "#000000";
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            const r = computeContainRect(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
-            ctx.globalAlpha = 1;
-            ctx.drawImage(video, r.x, r.y, r.w, r.h);
-            onProgress?.(Math.min(1, (elapsed + (video.currentTime - mainStartRef)) / Math.max(0.001, totalDuration)));
-          },
-          onDone: () => resolve(),
-        });
-      });
-      elapsed += Math.max(0, mainEnd - clip.start);
-
-      if (hasFade && nextVideo && nextClip) {
-        await waitSeeked(nextVideo, nextClip.start);
-        await nextVideo.play();
-
-        const fadeStart = performance.now();
-        await new Promise<void>((resolve) => {
-          runRenderLoop({
-            shouldContinue: () => (performance.now() - fadeStart) / 1000 < transitionDuration,
-            onFrame: () => {
-              const t = Math.min(1, (performance.now() - fadeStart) / 1000 / transitionDuration);
-              ctx.fillStyle = "#000000";
-              ctx.fillRect(0, 0, canvas.width, canvas.height);
-              const rA = computeContainRect(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
-              const rB = computeContainRect(nextVideo.videoWidth, nextVideo.videoHeight, canvas.width, canvas.height);
-              ctx.globalAlpha = 1 - t;
-              ctx.drawImage(video, rA.x, rA.y, rA.w, rA.h);
-              ctx.globalAlpha = t;
-              ctx.drawImage(nextVideo, rB.x, rB.y, rB.w, rB.h);
-              ctx.globalAlpha = 1;
-              onProgress?.(Math.min(1, (elapsed + t * transitionDuration) / Math.max(0.001, totalDuration)));
-            },
-            onDone: () => resolve(),
-          });
-        });
-        video.pause();
-        elapsed += transitionDuration;
-        carryOver = nextVideo;
-      } else {
-        video.pause();
-      }
-    }
-    onProgress?.(1);
-  } finally {
-    handle.stop();
-  }
-
-  const blob = await handle.result;
-  audioCtx?.close().catch(() => {});
-  return blob;
 }
