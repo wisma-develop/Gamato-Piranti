@@ -83,38 +83,6 @@ export function createOffscreenVideo(src: string): HTMLVideoElement {
   return v;
 }
 
-/** Routes a <video>'s audio track through Web Audio so it can be merged into a MediaRecorder stream. */
-export function createAudioStreamFromVideo(videoEl: HTMLVideoElement, audioCtx: AudioContext, monitor = true): MediaStream {
-  const source = audioCtx.createMediaElementSource(videoEl);
-  const dest = audioCtx.createMediaStreamDestination();
-  source.connect(dest);
-  if (monitor) source.connect(audioCtx.destination); // keep it audible so progress is easy to sanity-check while exporting
-  return dest.stream;
-}
-
-function newAudioContext(): AudioContext {
-  const Ctor: typeof AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-  return new Ctor();
-}
-
-
-function runRenderLoop(opts: { shouldContinue: () => boolean; onFrame: () => void; onDone: () => void }) {
-  let cancelled = false;
-  const loop = () => {
-    if (cancelled) return;
-    if (!opts.shouldContinue()) {
-      opts.onDone();
-      return;
-    }
-    opts.onFrame();
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
-  return () => {
-    cancelled = true;
-  };
-}
-
 /** Computes a "contain"-fit rectangle so a video draws without distortion (letterboxed) inside a target box. */
 export function computeContainRect(sourceW: number, sourceH: number, targetW: number, targetH: number) {
   const scale = Math.min(targetW / (sourceW || 1), targetH / (sourceH || 1));
@@ -123,93 +91,7 @@ export function computeContainRect(sourceW: number, sourceH: number, targetW: nu
   return { x: (targetW - w) / 2, y: (targetH - h) / 2, w, h };
 }
 
-async function waitSeeked(video: HTMLVideoElement, time: number): Promise<void> {
-  video.currentTime = Math.max(0, time);
-  await new Promise<void>((resolve) => {
-    const onSeeked = () => {
-      video.removeEventListener("seeked", onSeeked);
-      resolve();
-    };
-    video.addEventListener("seeked", onSeeked);
-  });
-}
-
 export type ExportProgressCallback = (progress: number) => void;
-
-const AUDIO_CANDIDATE_FORMATS: ExportFormat[] = [
-  { mimeType: "audio/webm;codecs=opus", ext: "webm", label: tr("WebM Audio (Opus)") },
-  { mimeType: "audio/ogg;codecs=opus", ext: "ogg", label: tr("OGG Audio (Opus)") },
-  { mimeType: "audio/webm", ext: "webm", label: tr("WebM Audio") },
-];
-
-export function getSupportedAudioFormats(): ExportFormat[] {
-  if (typeof MediaRecorder === "undefined") return [];
-  return AUDIO_CANDIDATE_FORMATS.filter((f) => {
-    try {
-      return MediaRecorder.isTypeSupported(f.mimeType);
-    } catch {
-      return false;
-    }
-  });
-}
-
-export function getBestAudioFormat(): ExportFormat | null {
-  return getSupportedAudioFormats()[0] ?? null;
-}
-
-/** Extracts just the audio track of a video segment as a standalone audio file. */
-export async function extractAudioFromVideo(opts: {
-  sourceUrl: string;
-  start: number;
-  end: number;
-  onProgress?: ExportProgressCallback;
-}): Promise<Blob> {
-  const { sourceUrl, start, end, onProgress } = opts;
-  const format = getBestAudioFormat();
-  if (!format) throw new Error(tr("Browser ini tidak mendukung ekstraksi audio (MediaRecorder). Coba Chrome, Edge, atau Firefox terbaru."));
-
-  const video = createOffscreenVideo(sourceUrl);
-  video.muted = false;
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error(tr("Gagal memuat video untuk diekstrak audionya.")));
-  });
-
-  const audioCtx = newAudioContext();
-  if (audioCtx.state === "suspended") await audioCtx.resume();
-  const audioStream = createAudioStreamFromVideo(video, audioCtx);
-
-  const recorder = new MediaRecorder(audioStream, { mimeType: format.mimeType });
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-  const resultPromise = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: format.mimeType.split(";")[0] }));
-    recorder.onerror = (e: any) => reject(new Error(e?.error?.message || tr("Ekstraksi audio gagal.")));
-  });
-
-  recorder.start(250);
-  await waitSeeked(video, start);
-  await video.play();
-
-  await new Promise<void>((resolve) => {
-    runRenderLoop({
-      shouldContinue: () => !video.ended && video.currentTime < end,
-      onFrame: () => onProgress?.(Math.min(1, (video.currentTime - start) / Math.max(0.001, end - start))),
-      onDone: () => {
-        video.pause();
-        resolve();
-      },
-    });
-  });
-
-  recorder.stop();
-  const blob = await resultPromise;
-  audioCtx.close().catch(() => {});
-  onProgress?.(1);
-  return blob;
-}
 
 /** Grabs a single frame from a video at a given time as a PNG image. */
 

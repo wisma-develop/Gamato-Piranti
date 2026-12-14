@@ -76,24 +76,29 @@ function opusHead(channels: number, inputRate: number, preSkip: number): Uint8Ar
   return b;
 }
 
-function opusTags(): Uint8Array {
-  const vendor = new TextEncoder().encode(tr("Gamato Piranti"));
-  const b = new Uint8Array(8 + 4 + vendor.length + 4);
+function opusTags(comments: string[] = []): Uint8Array {
+  const enc = new TextEncoder();
+  const vendor = enc.encode("Gamato Piranti");
+  const cs = comments.map((c) => enc.encode(c));
+  const b = new Uint8Array(8 + 4 + vendor.length + 4 + cs.reduce((a, c) => a + 4 + c.length, 0));
   const v = new DataView(b.buffer);
   b.set([0x4f, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73], 0); // OpusTags
   v.setUint32(8, vendor.length, true);
   b.set(vendor, 12);
-  v.setUint32(12 + vendor.length, 0, true);
+  let o = 12 + vendor.length;
+  v.setUint32(o, cs.length, true);
+  o += 4;
+  for (const c of cs) { v.setUint32(o, c.length, true); b.set(c, o + 4); o += 4 + c.length; }
   return b;
 }
 
 /** Packs encoded Opus packets into an Ogg Opus stream. */
-export function muxOggOpus(packets: { data: Uint8Array; samples: number }[], channels: number, inputRate: number, preSkip: number, totalInputFrames: number): Blob {
+export function muxOggOpus(packets: { data: Uint8Array; samples: number }[], channels: number, inputRate: number, preSkip: number, totalInputFrames: number, comments: string[] = []): Blob {
   const serial = (Math.random() * 0xffffffff) >>> 0;
   const parts: Uint8Array[] = [];
   let seq = 0;
   parts.push(makePage([opusHead(channels, inputRate, preSkip)], 0x02, 0, serial, seq++));
-  parts.push(makePage([opusTags()], 0, 0, serial, seq++));
+  parts.push(makePage([opusTags(comments)], 0, 0, serial, seq++));
   let granule = preSkip;
   const finalGranule = preSkip + totalInputFrames;
   let batch: Uint8Array[] = [];
@@ -125,6 +130,8 @@ export interface OpusOptions {
   application: "audio" | "voip";
   onProgress?: (f: number) => void;
   signal?: { cancelled: boolean };
+  /** komentar tag gaya Vorbis ("TITLE=...") */
+  comments?: string[];
 }
 
 export async function encodeOpusOgg(source: PCM, o: OpusOptions): Promise<Blob> {
@@ -185,7 +192,7 @@ export async function encodeOpusOgg(source: PCM, o: OpusOptions): Promise<Blob> 
   if (encError) throw encError;
   if (!packets.length) throw new Error(tr("Encoder tidak menghasilkan data."));
   o.onProgress?.(1);
-  return muxOggOpus(packets, nCh, source.sampleRate, preSkip, total);
+  return muxOggOpus(packets, nCh, source.sampleRate, preSkip, total, o.comments);
 }
 
 /* ───────────────────────────── presets ───────────────────────────── */

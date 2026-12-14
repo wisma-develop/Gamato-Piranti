@@ -12,6 +12,28 @@ export interface SpeakOptions {
 }
 
 /**
+ * Memotong teks menjadi potongan ≤ max karakter di batas kalimat / koma / spasi.
+ * Chrome sering berhenti membaca tiba-tiba setelah ±15 detik pada teks panjang (terutama suara jaringan);
+ * memecah per kalimat dan memutarnya berurutan menghindari bug itu dan memberi progres yang nyata.
+ */
+export function splitSpeechText(text: string, max = 180): string[] {
+  const out: string[] = [];
+  const sentences = text.replace(/\r/g, "").split(/(?<=[.!?…。！？])\s+|\n+/u).map((x) => x.trim()).filter(Boolean);
+  for (const sen of sentences) {
+    let rest = sen;
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf(", ", max);
+      if (cut < max * 0.4) cut = rest.lastIndexOf(" ", max);
+      if (cut < max * 0.3) cut = max;
+      out.push(rest.slice(0, cut + 1).trim());
+      rest = rest.slice(cut + 1).trim();
+    }
+    if (rest) out.push(rest);
+  }
+  return out;
+}
+
+/**
  * Thin React wrapper around the browser's native SpeechSynthesis API.
  * Playback happens through the device speakers — the Web Speech API itself
  * never exposes the synthesized audio as a capturable stream. To offer a
@@ -25,6 +47,8 @@ export function useTextToSpeech() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const sessionRef = useRef(0);
+  const [progress, setProgress] = useState<{ index: number; total: number } | null>(null);
 
   useEffect(() => {
     if (!supported) return;
@@ -39,29 +63,44 @@ export function useTextToSpeech() {
 
   const speak = (text: string, opts: SpeakOptions = {}) => {
     if (!supported || !text.trim()) return;
+    const session = ++sessionRef.current;
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
+    const chunks = splitSpeechText(text);
+    if (!chunks.length) return;
     const voice = voices.find((v) => v.voiceURI === opts.voiceURI);
-    if (voice) utter.voice = voice;
-    utter.rate = opts.rate ?? 1;
-    utter.pitch = opts.pitch ?? 1;
-    utter.volume = opts.volume ?? 1;
-    utter.onstart = () => {
-      setIsSpeaking(true);
-      setIsPaused(false);
-    };
-    utter.onend = () => {
-      setIsSpeaking(false);
-      setIsPaused(false);
-      opts.onEnd?.();
-    };
-    utter.onerror = (event) => {
-      setIsSpeaking(false);
-      setIsPaused(false);
-      opts.onError?.(event);
-    };
-    utterRef.current = utter;
-    window.speechSynthesis.speak(utter);
+    let failed = false;
+    chunks.forEach((chunk, i) => {
+      const utter = new SpeechSynthesisUtterance(chunk);
+      if (voice) { utter.voice = voice; utter.lang = voice.lang; }
+      utter.rate = opts.rate ?? 1;
+      utter.pitch = opts.pitch ?? 1;
+      utter.volume = opts.volume ?? 1;
+      utter.onstart = () => {
+        if (session !== sessionRef.current) return;
+        setIsSpeaking(true);
+        setIsPaused(false);
+        setProgress({ index: i, total: chunks.length });
+      };
+      utter.onend = () => {
+        if (session !== sessionRef.current || failed) return;
+        if (i === chunks.length - 1) {
+          setIsSpeaking(false);
+          setIsPaused(false);
+          setProgress(null);
+          opts.onEnd?.();
+        }
+      };
+      utter.onerror = (event) => {
+        if (session !== sessionRef.current || failed) return;
+        failed = true;
+        setIsSpeaking(false);
+        setIsPaused(false);
+        setProgress(null);
+        opts.onError?.(event);
+      };
+      if (i === 0) utterRef.current = utter;
+      window.speechSynthesis.speak(utter);
+    });
   };
 
   const pause = () => {
@@ -76,10 +115,12 @@ export function useTextToSpeech() {
   };
   const stop = () => {
     if (!supported) return;
+    sessionRef.current++;
     window.speechSynthesis.cancel();
+    setProgress(null);
     setIsSpeaking(false);
     setIsPaused(false);
   };
 
-  return { supported, voices, isSpeaking, isPaused, speak, pause, resume, stop };
+  return { supported, voices, isSpeaking, isPaused, progress, speak, pause, resume, stop };
 }
