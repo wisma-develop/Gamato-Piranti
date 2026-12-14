@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { encodeMp3, MP3_BITRATES } from "@/lib/mp3Encoder";
+import { AudioExportPanel, buildSpec, useExportState } from "@/components/ui/AudioExportPanel";
+import { encodeAudio } from "@/lib/audioExport";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
 import {
   Play, Pause, Square, Repeat, SkipBack, SkipForward, ZoomIn, ZoomOut, Maximize2, Scissors, Copy, ClipboardPaste, Trash2, Mic, Download,
@@ -19,11 +20,10 @@ import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { SettingsTabBar, type SettingsTabDef } from "@/components/ui/SettingsTabs";
 import { cn } from "@/utils/cn";
 import { downloadBlob } from "@/lib/file";
-import { encodeAudioBufferCompressed, getBestCompressedAudioFormat } from "@/lib/audioEngine";
 import {
-  PCM, pcmFrames, pcmDuration, pcmBytes, slicePcm, deleteRange, replaceRange, insertPcm, concatPcm, mixInto, resamplePcm, toMono, normalizePeak,
-  analyzePcm, buildPeaks, getPeaks, findSilences, encodeWavPcm, formatClock, parseClock, makeSilence, peakOf, gainToDb,
-  EQ_FREQS, type AudioStats, type PeakPyramid, type WavDepth,
+  PCM, pcmFrames, pcmDuration, pcmBytes, slicePcm, deleteRange, replaceRange, insertPcm, concatPcm, mixInto, resamplePcm,
+  analyzePcm, buildPeaks, getPeaks, findSilences, formatClock, parseClock, makeSilence, peakOf, gainToDb,
+  EQ_FREQS, type AudioStats, type PeakPyramid,
 } from "@/lib/audioEditEngine";
 import { decodeFileToPcm } from "@/lib/audioDecode";
 import { runOperation, DEFAULT_PARAMS, WHOLE_FILE_OPS, OP_LABELS, type OpKind, type OpParams } from "@/lib/audioEditOps";
@@ -124,12 +124,7 @@ export const AudioEditor: React.FC = () => {
 
   // export
   const [expScope, setExpScope] = useState<"all" | "sel">("all");
-  const [expFormat, setExpFormat] = useState<"wav16" | "wav24" | "wav32" | "mp3" | "opus">("wav16");
-  const [expKbps, setExpKbps] = useState<number>(192);
-  const [expRate, setExpRate] = useState(0);
-  const [expMono, setExpMono] = useState(false);
-  const [expNorm, setExpNorm] = useState(false);
-  const [expDither, setExpDither] = useState(true);
+  const [exp, setExp] = useExportState();
   const [expName, setExpName] = useState("audio-edit");
 
   // refs
@@ -939,50 +934,26 @@ export const AudioEditor: React.FC = () => {
 
   /* ───────────────────────────── export ───────────────────────────── */
 
-  const buildExportPcm = (scope: "all" | "sel"): PCM | null => {
+  const sliceForExport = (scope: "all" | "sel"): PCM | null => {
     if (!pcm) return null;
-    let p = scope === "sel" && range() ? slicePcm(pcm, range()![0], range()![1]) : pcm;
-    if (expRate > 0 && expRate !== p.sampleRate) p = resamplePcm(p, expRate);
-    if (expMono && p.channels.length > 1) p = toMono(p);
-    if (expNorm) p = normalizePeak(p, -1);
-    return p;
-  };
-
-  const encodeFor = async (p: PCM, fmt: typeof expFormat, onProgress?: (f: number) => void): Promise<{ blob: Blob; ext: string }> => {
-    if (fmt === "opus") {
-      const format = getBestCompressedAudioFormat();
-      if (!format) throw new Error(tr("Browser ini tidak mendukung ekspor Opus. Gunakan WAV."));
-      const AC = window.AudioContext || (window as any).webkitAudioContext;
-      const tmp: AudioContext = new AC();
-      try {
-        const buf = tmp.createBuffer(p.channels.length, Math.max(1, pcmFrames(p)), p.sampleRate);
-        p.channels.forEach((c, k) => buf.copyToChannel(c as any, k));
-        const blob = await encodeAudioBufferCompressed({ buffer: buf, start: 0, end: buf.duration, format, onProgress });
-        return { blob, ext: format.ext };
-      } finally {
-        tmp.close().catch(() => {});
-      }
-    }
-    if (fmt === "mp3") {
-      return { blob: await encodeMp3(p, { kbps: expKbps, onProgress }), ext: "mp3" };
-    }
-    const depth: WavDepth = fmt === "wav16" ? 16 : fmt === "wav24" ? 24 : 32;
-    return { blob: encodeWavPcm(p, depth, expDither), ext: "wav" };
+    const r = range();
+    return scope === "sel" && r ? slicePcm(pcm, r[0], r[1]) : pcm;
   };
 
   const safeName = () => expName.trim().replace(/[\\/:*?"<>|]+/g, "_") || "audio-edit";
 
   const doExport = async () => {
-    const p = buildExportPcm(expScope);
+    const p = sliceForExport(expScope);
     if (!p) return;
     stopAll();
-    setBusy({ label: expFormat === "opus" ? tr("Mengkodekan Opus (real-time)…") : expFormat === "mp3" ? tr("Mengkodekan MP3…") : tr("Menulis file…"), progress: expFormat === "opus" || expFormat === "mp3" ? 0 : null });
+    setBusy({ label: tr("Mengkodekan {0}…", exp.format.toUpperCase()), progress: 0 });
     setInfo(null);
     try {
       await new Promise((r) => setTimeout(r, 20));
-      const { blob, ext } = await encodeFor(p, expFormat, (f) => setBusy((b) => (b ? { ...b, progress: f } : b)));
-      downloadBlob(blob, `${safeName()}.${ext}`);
-      toast(tr("Berhasil diekspor: {0}.{1} ({2} MB, {3}).", safeName(), ext, (blob.size / 1024 / 1024).toFixed(2), formatClock(pcmDuration(p), false)), "success");
+      const spec = await buildSpec(exp, { onProgress: (f) => setBusy((b) => (b ? { ...b, progress: f } : b)) });
+      const r = await encodeAudio(p, spec);
+      downloadBlob(r.blob, `${safeName()}.${r.ext}`);
+      toast(tr("Berhasil diekspor: {0}.{1} ({2} MB, {3}).", safeName(), r.ext, (r.blob.size / 1024 / 1024).toFixed(2), formatClock(pcmFrames(p) / p.sampleRate, false)), "success");
     } catch (e: any) {
       toast(tr("Ekspor gagal: {0}", e?.message ?? tr("terjadi kesalahan.")), "error");
     } finally {
@@ -993,7 +964,6 @@ export const AudioEditor: React.FC = () => {
   const doExportMarkers = async () => {
     if (!pcm) return;
     if (!markers.length) return toast(tr("Belum ada marker. Tambahkan marker (tombol M) di titik pemisah."), "warning");
-    const fmt = expFormat === "opus" ? "wav16" : expFormat;
     setBusy({ label: tr("Membuat ZIP…"), progress: 0 });
     setInfo(null);
     try {
@@ -1001,16 +971,14 @@ export const AudioEditor: React.FC = () => {
       const zip = new JSZip();
       const cuts = [0, ...markers.map((m) => m.frame), n].filter((v, i, a) => i === 0 || v > a[i - 1]);
       const labels = [tr("Awal"), ...markers.map((m) => m.label)];
+      const base = await buildSpec(exp);
       for (let i = 0; i < cuts.length - 1; i++) {
-        let seg = slicePcm(pcm, cuts[i], cuts[i + 1]);
-        if (expRate > 0 && expRate !== seg.sampleRate) seg = resamplePcm(seg, expRate);
-        if (expMono) seg = toMono(seg);
-        if (expNorm) seg = normalizePeak(seg, -1);
-        const { blob, ext } = await encodeFor(seg, fmt);
+        const seg = slicePcm(pcm, cuts[i], cuts[i + 1]);
+        const r = await encodeAudio(seg, { ...base, tags: base.tags ? { ...base.tags, track: String(i + 1) } : undefined });
         const label = (labels[i] ?? `bagian-${i + 1}`).replace(/[\\/:*?"<>|]+/g, "_");
-        zip.file(`${String(i + 1).padStart(2, "0")}-${label}.${ext}`, await blob.arrayBuffer());
+        zip.file(`${String(i + 1).padStart(2, "0")}-${label}.${r.ext}`, await r.blob.arrayBuffer());
         setBusy({ label: tr("Membuat ZIP…"), progress: (i + 1) / (cuts.length - 1) });
-        await new Promise((r) => setTimeout(r, 0));
+        await new Promise((r2) => setTimeout(r2, 0));
       }
       const out = await zip.generateAsync({ type: "blob" });
       downloadBlob(out, `${safeName()}-bagian.zip`);
@@ -1226,12 +1194,23 @@ export const AudioEditor: React.FC = () => {
     setSelEndText(hasSel ? formatClock(sel![1] / sr) : formatClock(cursor / sr));
   }, [sel, cursor, sr, hasSel]);
 
-  const commitSelFields = () => {
+  const commitSelFields = (which: "start" | "end") => {
     const a = parseClock(selStartText);
     const b = parseClock(selEndText);
     if (a == null || b == null) return toast(tr("Format waktu tidak valid. Contoh: 1:23.5 atau 83.5"), "warning");
-    const s = clamp(Math.round(Math.min(a, b) * sr), 0, n);
-    const e = clamp(Math.round(Math.max(a, b) * sr), 0, n);
+    // hanya kolom yang diubah yang dihitung; kolom lainnya memakai nilai seleksi yang sedang berlaku
+    const curStart = hasSel ? sel![0] : clamp(cursor, 0, n);
+    const curEnd = hasSel ? sel![1] : clamp(cursor, 0, n);
+    let s: number;
+    let e: number;
+    if (which === "start") {
+      s = clamp(Math.round(a * sr), 0, n);
+      e = Math.max(curEnd, s);
+    } else {
+      const eNew = clamp(Math.round(b * sr), 0, n);
+      s = Math.min(curStart, eNew);
+      e = Math.max(curStart, eNew);
+    }
     if (e > s) { setSel([s, e]); setCursor(s); } else { setSel(null); setCursor(s); }
   };
 
@@ -1349,8 +1328,8 @@ export const AudioEditor: React.FC = () => {
         </div>
         <div className="w-36" style={{ minWidth: 130 }}><Slider label={tr("Tinggi gelombang")} value={ampZoom} min={1} max={8} step={0.1} suffix={tr("×")} onChange={setAmpZoom} /></div>
         <div className="flex items-end gap-2 flex-wrap">
-          <div className="w-28"><Input label={tr("Mulai")} value={selStartText} onChange={(e) => setSelStartText(e.target.value)} onBlur={commitSelFields} onKeyDown={(e) => { if (e.key === "Enter") commitSelFields(); }} data-testid="sel-start" className="py-2 font-mono text-xs" /></div>
-          <div className="w-28"><Input label={tr("Akhir")} value={selEndText} onChange={(e) => setSelEndText(e.target.value)} onBlur={commitSelFields} onKeyDown={(e) => { if (e.key === "Enter") commitSelFields(); }} data-testid="sel-end" className="py-2 font-mono text-xs" /></div>
+          <div className="w-28"><Input label={tr("Mulai")} value={selStartText} onChange={(e) => setSelStartText(e.target.value)} onBlur={() => commitSelFields("start")} onKeyDown={(e) => { if (e.key === "Enter") commitSelFields("start"); }} data-testid="sel-start" className="py-2 font-mono text-xs" /></div>
+          <div className="w-28"><Input label={tr("Akhir")} value={selEndText} onChange={(e) => setSelEndText(e.target.value)} onBlur={() => commitSelFields("end")} onKeyDown={(e) => { if (e.key === "Enter") commitSelFields("end"); }} data-testid="sel-end" className="py-2 font-mono text-xs" /></div>
           <div className="pb-2.5 text-xs text-slate-500 dark:text-slate-400" data-testid="sel-length">{hasSel ? tr("Durasi: {0}", formatClock((sel![1] - sel![0]) / sr)) : tr("Tidak ada seleksi")}</div>
         </div>
         <div className="flex gap-4 pb-2">
@@ -1650,39 +1629,16 @@ export const AudioEditor: React.FC = () => {
             <div className={card}>
               <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Ekspor Audio")}</p>
               <Input label={tr("Nama file")} value={expName} onChange={(e) => setExpName(e.target.value)} data-testid="exp-name" />
-              <div className="grid grid-cols-2 gap-3">
-                <Select label={tr("Format")} value={expFormat} onChange={(e) => setExpFormat(e.target.value as typeof expFormat)} data-testid="exp-format">
-                  <option value="wav16">{tr("WAV 16-bit (umum)")}</option>
-                  <option value="wav24">{tr("WAV 24-bit (studio)")}</option>
-                  <option value="wav32">{tr("WAV 32-bit float")}</option>
-                  <option value="mp3">{tr("MP3 (universal, kecil)")}</option>
-                  <option value="opus" disabled={!getBestCompressedAudioFormat()}>{tr("Opus (kecil, real-time)")}</option>
-                </Select>
-                <Select label={tr("Bagian")} value={expScope} onChange={(e) => setExpScope(e.target.value as "all" | "sel")} data-testid="exp-scope">
-                  <option value="all">{tr("Seluruh audio")}</option>
-                  <option value="sel" disabled={!hasSel}>{tr("Seleksi saja")}</option>
-                </Select>
-                <Select label={tr("Sample rate")} value={String(expRate)} onChange={(e) => setExpRate(parseInt(e.target.value))} data-testid="exp-rate">
-                  <option value="0">{tr("Asli ({0} Hz)", sr)}</option>
-                  {[8000, 16000, 22050, 32000, 44100, 48000].map((r) => <option key={r} value={r}>{tr("{0} Hz", r)}</option>)}
-                </Select>
-                <div className="pt-6 space-y-2">
-                  <GamatoCheckbox checked={expMono} onChange={setExpMono} label={tr("Jadikan mono")} testId="exp-mono" />
-                  <GamatoCheckbox checked={expNorm} onChange={setExpNorm} label={tr("Normalisasi −1 dB")} testId="exp-norm" />
-                </div>
-              </div>
-              {expFormat === "mp3" && (
-                <Select label={tr("Kualitas MP3 (bitrate)")} value={String(expKbps)} onChange={(e) => setExpKbps(parseInt(e.target.value))} data-testid="exp-kbps">
-                  {MP3_BITRATES.map((k) => <option key={k} value={k}>{tr("{0} kbps", k)}{k === 192 ? tr(" (seimbang)") : k === 320 ? tr(" (maksimum)") : k === 128 ? tr(" (standar)") : ""}</option>)}
-                </Select>
-              )}
-              {expFormat !== "wav32" && expFormat !== "opus" && expFormat !== "mp3" && <GamatoCheckbox checked={expDither} onChange={setExpDither} label={tr("Dither (TPDF) — kualitas lebih halus saat dikurangi bit-nya")} />}
+              <Select label={tr("Bagian")} value={expScope} onChange={(e) => setExpScope(e.target.value as "all" | "sel")} data-testid="exp-scope">
+                <option value="all">{tr("Seluruh audio")}</option>
+                <option value="sel" disabled={!hasSel}>{tr("Seleksi saja")}</option>
+              </Select>
+              <AudioExportPanel state={exp} onChange={setExp} sourceRate={sr} />
               <Btn className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-600 dark:text-white dark:hover:bg-indigo-700" disabled={disabled} onClick={doExport} data-testid="btn-export"><Download className="w-4 h-4" /> {tr("Unduh audio")}</Btn>
-              {expFormat === "opus" && <p className="text-[11px] text-amber-600">{tr("Opus diproses real-time: durasi proses ≈ durasi audio.")}</p>}
             </div>
             <div className={card}>
               <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("Ekspor per Marker")}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{tr("Potong audio di setiap marker menjadi file WAV terpisah, lalu unduh sebagai ZIP. Pakai pengaturan sample rate / mono / normalisasi di kiri.")}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{tr("Potong audio di setiap marker menjadi file terpisah (format & pengaturan yang dipilih di atas), lalu unduh sebagai ZIP.")}</p>
               <Btn variant="secondary" className="w-full" disabled={disabled || markers.length === 0} onClick={doExportMarkers} data-testid="btn-export-markers"><Download className="w-4 h-4" />{" "}{tr("Unduh ZIP ({0} bagian)", markers.length + 1)}</Btn>
               {markers.length === 0 && <p className="text-[11px] text-slate-400">{tr("Tambahkan marker di tab Marker dulu.")}</p>}
             </div>

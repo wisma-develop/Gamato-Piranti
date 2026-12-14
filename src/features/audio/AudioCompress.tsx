@@ -8,7 +8,7 @@ import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { cn } from "@/utils/cn";
 import { downloadBlob } from "@/lib/file";
-import { decodeFileToPcm } from "@/lib/audioDecode";
+import { decodeFileToPcm, probeAudioTrack } from "@/lib/audioDecode";
 import { PCM, pcmDuration, resamplePcm, toMono, normalizePeak, removeSilences, encodeWavPcm, formatClock } from "@/lib/audioEditEngine";
 import { COMPRESS_PRESETS, encodeOpusOgg, fmtBytes, isOpusEncoderSupported } from "@/lib/audioCompress";
 import { encodeAudioBufferCompressed, getBestCompressedAudioFormat } from "@/lib/audioEngine";
@@ -20,6 +20,7 @@ interface Item {
   id: string;
   file: File;
   duration: number | null; // seconds, known after decode
+  noAudio?: boolean;
   status: "queued" | "working" | "done" | "error";
   progress: number;
   message?: string;
@@ -76,8 +77,11 @@ export const AudioCompress: React.FC = () => {
     setInfo(null);
     const fresh: Item[] = ok.map((file) => ({ id: uid(), file, duration: null, status: "queued", progress: 0 }));
     setItems((is) => [...is, ...fresh]);
-    // read durations cheaply through <audio> metadata (no full decode)
+    // durasi & keberadaan track audio dibaca murah lewat demuxer (tanpa dekode penuh); video bisu ditandai sejak awal
     for (const it of fresh) {
+      const pr = await probeAudioTrack(it.file);
+      if (pr && !pr.hasAudio) { patch(it.id, { status: "error", noAudio: true, message: tr("Berkas ini tidak punya track audio.") }); continue; }
+      if (pr) { if (pr.duration) patch(it.id, { duration: pr.duration }); continue; }
       const url = URL.createObjectURL(it.file);
       const a = document.createElement("audio");
       a.preload = "metadata";
@@ -148,7 +152,7 @@ export const AudioCompress: React.FC = () => {
     cancelRef.current = { cancelled: false };
     setRunning(true);
     setInfo(null);
-    const todo = itemsRef.current.filter((i) => i.status !== "working");
+    const todo = itemsRef.current.filter((i) => i.status !== "working" && !i.noAudio);
     for (const it of todo) {
       if (cancelRef.current.cancelled) break;
       if (it.result) { URL.revokeObjectURL(it.result.url); patch(it.id, { result: undefined }); }
@@ -223,7 +227,7 @@ export const AudioCompress: React.FC = () => {
                     {it.status === "working" && (
                       <div className="space-y-1">
                         <div className="h-1.5 rounded-full bg-indigo-100 dark:bg-indigo-900 overflow-hidden"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>
-                        <p className="text-[11px] text-slate-400">{it.message}</p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400">{it.message}</p>
                       </div>
                     )}
                     {it.status === "error" && <p className="text-xs text-red-500">{it.message}</p>}
@@ -251,13 +255,13 @@ export const AudioCompress: React.FC = () => {
         <div className={card}>
           <div className="flex items-center justify-between">
             <p className={cap}>{tr("Format Hasil")}</p>
-            {fast != null && <span className="text-[11px] text-slate-400 flex items-center gap-1"><Zap className="w-3 h-3" />{fast ? tr("Encoder cepat aktif") : tr("Mode real-time")}</span>}
+            {fast != null && <span className="text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-1"><Zap className="w-3 h-3" />{fast ? tr("Encoder cepat aktif") : tr("Mode real-time")}</span>}
           </div>
           <div className="grid grid-cols-3 gap-2">
             {([["opus", "Opus", tr("Paling kecil")], ["mp3", "MP3", tr("Universal — semua perangkat")], ["wav", tr("WAV ringan"), tr("Kompatibel luas")]] as const).map(([id, l, s]) => (
               <button key={id} type="button" data-testid={`fmt-${id}`} onClick={() => setFormat(id)} className={cn("rounded-xl border-2 p-3 text-left", format === id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10" : "border-slate-200 dark:border-slate-700")}>
                 <div className={cn("text-sm font-bold", format === id ? "text-indigo-700 dark:text-indigo-300" : "text-slate-800 dark:text-slate-100")}>{l}</div>
-                <div className="text-[11px] text-slate-500">{s}</div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">{s}</div>
               </button>
             ))}
           </div>
@@ -275,7 +279,7 @@ export const AudioCompress: React.FC = () => {
               ))}
               <button type="button" data-testid="preset-custom" onClick={() => { setCustom(true); }} className={cn("w-full text-left rounded-xl border-2 px-3 py-2", custom ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10" : "border-slate-200 dark:border-slate-700 hover:border-slate-300")}>
                 <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{tr("Kustom")}</div>
-                <div className="text-[11px] text-slate-500">{tr("Atur bitrate, kanal, dan mode sendiri")}</div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">{tr("Atur bitrate, kanal, dan mode sendiri")}</div>
               </button>
             </div>
             {custom && (
@@ -293,7 +297,7 @@ export const AudioCompress: React.FC = () => {
               {targetMode && (
                 <>
                   <Input label={tr("Ukuran maksimal per file (MB)")} type="number" min={0.1} step={0.1} value={targetMb} onChange={(e) => setTargetMb(Math.max(0.1, parseFloat(e.target.value) || 1))} data-testid="target-mb" />
-                  <p className="text-[11px] text-slate-400">{tr("Bitrate dihitung otomatis dari durasi tiap file (batas 8–320 kbps) — nilai bitrate di atas diabaikan.")}</p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">{tr("Bitrate dihitung otomatis dari durasi tiap file (batas 8–320 kbps) — nilai bitrate di atas diabaikan.")}</p>
                 </>
               )}
             </div>
@@ -305,7 +309,7 @@ export const AudioCompress: React.FC = () => {
               {[8000, 11025, 16000, 22050, 32000, 44100].map((r) => <option key={r} value={r}>{tr("{0} Hz", r)}</option>)}
             </Select>
             <GamatoCheckbox checked={wavMono} onChange={setWavMono} label={tr("Jadikan mono")} />
-            <p className="text-[11px] text-slate-400">{tr("WAV 16-bit tidak terkompresi — hanya mengecil lewat sample rate & mono. Cocok bila perangkat tujuan tidak mendukung Opus.")}</p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">{tr("WAV 16-bit tidak terkompresi — hanya mengecil lewat sample rate & mono. Cocok bila perangkat tujuan tidak mendukung Opus.")}</p>
           </div>
         )}
 

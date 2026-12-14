@@ -213,8 +213,17 @@ export const AudioTranscript: React.FC = () => {
     const i = ss.findIndex((s) => s.id === id);
     if (i < 0) return ss;
     const s = ss[i];
-    const a = s.text.slice(0, caret).trim();
-    const b = s.text.slice(caret).trim();
+    let at = caret;
+    // kursor belum ditaruh (di awal/akhir teks) → pisah di batas kata terdekat dari tengah kalimat
+    if (at <= 0 || at >= s.text.length) {
+      const mid = Math.floor(s.text.length / 2);
+      const spaces: number[] = [];
+      for (let k = 0; k < s.text.length; k++) if (s.text[k] === " ") spaces.push(k);
+      if (!spaces.length) return ss;
+      at = spaces.reduce((best, k) => (Math.abs(k - mid) < Math.abs(best - mid) ? k : best), spaces[0]);
+    }
+    const a = s.text.slice(0, at).trim();
+    const b = s.text.slice(at).trim();
     if (!a || !b) return ss;
     const mid = s.start + ((s.end - s.start) * a.length) / (a.length + b.length);
     return [...ss.slice(0, i), { ...s, text: a, end: mid }, { ...s, id: newSegId(), text: b, start: mid }, ...ss.slice(i + 1)];
@@ -311,8 +320,11 @@ export const AudioTranscript: React.FC = () => {
   const importTranscript = async (file: File | undefined) => {
     if (!file) return;
     try {
+      if (file.size > 8 * 1024 * 1024) return msg(tr("File terlalu besar untuk transkrip teks (maks. 8 MB)."), "error");
       const text = await file.text();
-      const segs = parseAnyTranscript(text);
+      // berkas biner (audio/gambar/dll) bukan transkrip — tolak sebelum diurai agar halaman tidak macet
+      if (/[\u0000-\u0008\u000E-\u001F]/.test(text.slice(0, 4096))) return msg(tr("File ini bukan teks transkrip. Gunakan .srt, .vtt, .txt, atau .md."), "error");
+      const segs = parseAnyTranscript(text).slice(0, 20000);
       if (!segs.length) return msg(tr("Tidak ada teks yang bisa dibaca dari file itu."), "error");
       history.reset(segs);
       setSpeakers([]);

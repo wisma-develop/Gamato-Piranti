@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AudioFormatPicker, useAudioOutChoice } from "@/components/ui/AudioFormatPicker";
 import { encodeMp3, audioBufferToPcm } from "@/lib/mp3Encoder";
 import { Volume2, Play, Pause, Square, VolumeX, Download, Loader2, Circle } from "lucide-react";
@@ -29,7 +29,8 @@ function isRecordingSupported() {
 
 export const AudioTextToSpeech: React.FC = () => {
   const [outChoice, setOutChoice] = useAudioOutChoice();
-  const { supported, voices, isSpeaking, isPaused, speak, pause, resume, stop } = useTextToSpeech();
+  const { supported, voices, isSpeaking, isPaused, progress, speak, pause, resume, stop } = useTextToSpeech();
+  const [langFilter, setLangFilter] = useState("");
   const [text, setText] = useState(tr("Halo! Ini contoh teks yang akan dibacakan oleh Gamato Piranti."));
   const [voiceURI, setVoiceURI] = useState("");
   const [rate, setRate] = useState(1);
@@ -42,7 +43,17 @@ export const AudioTextToSpeech: React.FC = () => {
   const displayStreamRef = useRef<MediaStream | null>(null);
 
   const recordingSupported = isRecordingSupported();
-  const effectiveVoiceURI = voiceURI || voices.find((v) => v.lang?.startsWith("id"))?.voiceURI || voices[0]?.voiceURI || "";
+  const langs = useMemo(() => Array.from(new Set(voices.map((v) => (v.lang || "").split(/[-_]/)[0]).filter(Boolean))).sort(), [voices]);
+  const shownVoices = useMemo(() => (langFilter ? voices.filter((v) => (v.lang || "").toLowerCase().startsWith(langFilter)) : voices), [voices, langFilter]);
+  const effectiveVoiceURI = (shownVoices.some((v) => v.voiceURI === voiceURI) ? voiceURI : "") || shownVoices.find((v) => v.lang?.startsWith("id"))?.voiceURI || shownVoices[0]?.voiceURI || "";
+  const words = (text.match(/\S+/g) || []).length;
+  const estSec = Math.round((words / (150 * rate)) * 60);
+  const importTxt = (f?: File) => {
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => setText(String(r.result ?? "").slice(0, 200000));
+    r.readAsText(f);
+  };
 
   const cleanupDisplayStream = () => {
     stopStream(displayStreamRef.current);
@@ -162,12 +173,25 @@ export const AudioTextToSpeech: React.FC = () => {
     <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
       <div className="space-y-5">
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
-          <Textarea label={tr("Teks yang akan dibacakan")} rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={tr("Tulis atau tempel teks di sini…")} />
+          <Textarea label={tr("Teks yang akan dibacakan")} rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={tr("Tulis atau tempel teks di sini…")} data-testid="tts-text" />
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-xs text-slate-500 dark:text-slate-400">
+            <span data-testid="tts-stats">{tr("{0} kata · {1} karakter · ≈ {2} detik", words, text.length, estSec)}</span>
+            <span className="flex items-center gap-3">
+              <label className="font-semibold text-indigo-600 dark:text-indigo-300 cursor-pointer">{tr("Buka .txt")}<input type="file" accept=".txt,text/plain" className="sr-only" data-testid="tts-import" onChange={(e) => { importTxt(e.target.files?.[0]); e.target.value = ""; }} /></label>
+              <button type="button" onClick={() => setText("")} disabled={!text} className="font-semibold text-red-600 dark:text-red-400 disabled:opacity-40">{tr("Kosongkan")}</button>
+            </span>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-          <Select label={tr("Suara")} value={effectiveVoiceURI} onChange={(e) => setVoiceURI(e.target.value)}>
-            {voices.map((v) => (
+          {langs.length > 1 && (
+            <Select label={tr("Bahasa suara")} value={langFilter} onChange={(e) => setLangFilter(e.target.value)} data-testid="tts-langfilter">
+              <option value="">{tr("Semua bahasa")}</option>
+              {langs.map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
+            </Select>
+          )}
+          <Select label={tr("Suara")} value={effectiveVoiceURI} onChange={(e) => setVoiceURI(e.target.value)} data-testid="tts-voice">
+            {shownVoices.map((v) => (
               <option key={v.voiceURI} value={v.voiceURI}>
                 {v.name} ({v.lang})
               </option>
@@ -178,7 +202,7 @@ export const AudioTextToSpeech: React.FC = () => {
               <Label>{tr("Kecepatan")}</Label>
               <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{tr("{0}x", rate.toFixed(1))}</span>
             </div>
-            <GamatoSlider min={0.5} max={2} step={0.1} value={rate} onChange={setRate} aria-label={tr("Kecepatan bicara")} />
+            <GamatoSlider min={0.5} max={3} step={0.1} value={rate} onChange={setRate} aria-label={tr("Kecepatan bicara")} />
           </div>
           <div>
             <div className="flex justify-between items-center mb-1.5">
@@ -196,9 +220,15 @@ export const AudioTextToSpeech: React.FC = () => {
           </div>
         </div>
 
+        {progress && progress.total > 1 && (
+          <div className="space-y-1" data-testid="tts-progress">
+            <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(((progress.index + 1) / progress.total) * 100)}%` }} /></div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">{tr("Membaca bagian {0} dari {1}", progress.index + 1, progress.total)}</p>
+          </div>
+        )}
         <div className="flex gap-3">
           {!isSpeaking ? (
-            <Btn onClick={() => speak(text, { voiceURI: effectiveVoiceURI, rate, pitch, volume })} disabled={!text.trim() || isRecording} className="flex-1 py-4 gap-2">
+            <Btn onClick={() => speak(text, { voiceURI: effectiveVoiceURI, rate, pitch, volume })} disabled={!text.trim() || isRecording} className="flex-1 py-4 gap-2" data-testid="tts-play">
               <Play className="w-4 h-4" /> {tr("Putar")}
             </Btn>
           ) : (
@@ -214,7 +244,7 @@ export const AudioTextToSpeech: React.FC = () => {
               )}
             </Btn>
           )}
-          <Btn onClick={stop} disabled={!isSpeaking || isRecording} variant="secondary" className="gap-2">
+          <Btn onClick={stop} disabled={!isSpeaking || isRecording} variant="secondary" className="gap-2" data-testid="tts-stop">
             <Square className="w-4 h-4" /> {tr("Stop")}
           </Btn>
         </div>

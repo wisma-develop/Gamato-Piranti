@@ -1,314 +1,289 @@
-import React, { useMemo, useState } from "react";
-import { FileAudio, Upload, Download, Loader2, Info } from "lucide-react";
-import { cn } from "@/utils/cn";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FileAudio, Upload, Download, Loader2, Package, X, CheckCircle2, AlertTriangle, Square } from "lucide-react";
 import { Dropzone } from "@/components/ui/Dropzone";
 import { GamatoAudioPlayer } from "@/components/ui/GamatoAudioPlayer";
 import { TimeRangeSlider } from "@/components/ui/TimeRangeSlider";
 import { ToolInfoPanel } from "@/components/ui/ToolInfoPanel";
 import { GamatoDesktopRecommended } from "@/components/ui/GamatoDesktopRecommended";
+import { GamatoInlineAlert } from "@/components/ui/GamatoInlineAlert";
+import { AudioExportPanel, buildSpec, kbpsOf, useExportState } from "@/components/ui/AudioExportPanel";
 import { Btn } from "@/components/ui/primitives";
 import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
-import { encodeMp3, audioBufferToPcm, MP3_BITRATES } from "@/lib/mp3Encoder";
-import { GamatoCheckbox } from "@/components/ui/GamatoCheckbox";
-import {
-  loadAudioMeta,
-  audioFileToWav,
-  encodeAudioBufferCompressed,
-  getSupportedCompressedAudioFormats,
-  getBestCompressedAudioFormat,
-  type AudioMeta,
-  type CompressedAudioFormat,
-} from "@/lib/audioEngine";
+import { decodeFileToPcm, probeAudioTrack } from "@/lib/audioDecode";
+import { encodeAudio, estimateSize, FORMAT_META } from "@/lib/audioExport";
 import { LOCALE, tr } from "@/i18n";
 
-type Mode = "mp3" | "wav" | "compressed";
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+interface Item {
+  id: string;
+  file: File;
+  duration: number | null;
+  sampleRate: number | null;
+  channels: number | null;
+  noAudio?: boolean;
+  status: "queued" | "working" | "done" | "error";
+  progress: number;
+  message?: string;
+  result?: { blob: Blob; url: string; ext: string; label: string; info: string };
 }
 
-function formatTime(t: number): string {
-  if (!Number.isFinite(t)) return "0:00";
+const uid = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const AUDIO_RE = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|weba|webm|mp4|mov|mkv|wma|aiff?|amr)$/i;
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+function fmtTime(t: number): string {
+  if (!Number.isFinite(t) || t < 0) return "0:00";
   const m = Math.floor(t / 60);
   const s = Math.floor(t % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
-
-const MODES: { id: Mode; label: string; desc: string }[] = [
-  { id: "mp3", label: tr("MP3 (Universal)"), desc: tr("Format audio paling universal — diputar di semua HP, mobil, pemutar musik, dan platform. Pilih bitrate sesuai kebutuhan.") },
-  { id: "wav", label: tr("WAV (Lossless)"), desc: tr("Kualitas penuh, tanpa kompresi — file lebih besar tapi tidak ada penurunan mutu sama sekali.") },
-  { id: "compressed", label: tr("Terkompresi (Opus)"), desc: tr("File jauh lebih kecil, cocok untuk berbagi — kualitas tetap jernih untuk suara/musik biasa.") },
-];
+const chName = (n: number | null) => (n === 1 ? tr("Mono") : n === 2 ? tr("Stereo") : n ? `${n} channel` : "");
 
 export function AudioConvertHub() {
-  const [meta, setMeta] = useState<AudioMeta | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const [mode, setMode] = useState<Mode>("mp3");
-  const [mp3Kbps, setMp3Kbps] = useState<number>(192);
-  const [mp3Mono, setMp3Mono] = useState(false);
+  const [items, setItems] = useState<Item[]>([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const [ui, setUi] = useExportState();
+  const [isDragging, setIsDragging] = useState(false);
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [info, setInfo] = useState<{ msg: string; tone: "success" | "error" | "warning" | "info" } | null>(null);
+  const cancelRef = useRef({ cancelled: false });
+  const [srcUrl, setSrcUrl] = useState<string | null>(null);
 
-  const compressedFormats = useMemo(() => getSupportedCompressedAudioFormats(), []);
-  const [compressedFormat, setCompressedFormat] = useState<CompressedAudioFormat | null>(() => getBestCompressedAudioFormat());
+  const patch = (id: string, p: Partial<Item>) => setItems((is) => is.map((i) => (i.id === id ? { ...i, ...p } : i)));
+  const single = items.length === 1 ? items[0] : null;
 
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ url: string; ext: string; label: string; sizeBytes: number } | null>(null);
+  useEffect(() => () => { itemsRef.current.forEach((i) => i.result && URL.revokeObjectURL(i.result.url)); }, []);
 
-  const clearResult = () => {
-    setResult((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
-      return null;
-    });
-  };
+  // sumber untuk pemutar pratinjau (hanya saat 1 file)
+  useEffect(() => {
+    if (!single || single.noAudio) { setSrcUrl(null); return; }
+    const u = URL.createObjectURL(single.file);
+    setSrcUrl(u);
+    return () => URL.revokeObjectURL(u);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [single?.id, single?.noAudio]);
 
-  const handleFiles = async (files: File[]) => {
-    const file = files.find((f) => f.type.startsWith("audio/")) ?? files[0];
-    if (!file) return;
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const m = await loadAudioMeta(file);
-      setMeta(m);
-      setTrimStart(0);
-      setTrimEnd(m.duration);
-      clearResult();
-      setError(null);
-    } catch (err: any) {
-      setLoadError(err?.message || tr("Gagal memuat file audio."));
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const clearResults = () =>
+    setItems((is) => is.map((i) => {
+      if (i.result) URL.revokeObjectURL(i.result.url);
+      return i.noAudio ? i : { ...i, result: undefined, status: "queued", progress: 0, message: undefined };
+    }));
 
-  const resetFile = () => {
-    if (meta) URL.revokeObjectURL(meta.url);
-    setMeta(null);
-    clearResult();
-    setError(null);
-    setLoadError(null);
-  };
-
-  const switchMode = (m: Mode) => {
-    setMode(m);
-    clearResult();
-    setError(null);
-  };
-
-  const runConvert = async () => {
-    if (!meta) return;
-    setIsProcessing(true);
-    setError(null);
-    setProgress(0);
-    clearResult();
-    try {
-      if (mode === "mp3") {
-        const blob = await encodeMp3(audioBufferToPcm(meta.buffer), { kbps: mp3Kbps, start: trimStart, end: trimEnd, mono: mp3Mono, onProgress: setProgress });
-        setResult({ url: URL.createObjectURL(blob), ext: "mp3", label: tr("MP3"), sizeBytes: blob.size });
-      } else if (mode === "wav") {
-        setProgress(0.3);
-        const blob = await audioFileToWav(meta.file);
-        setProgress(1);
-        setResult({ url: URL.createObjectURL(blob), ext: "wav", label: tr("WAV"), sizeBytes: blob.size });
+  const addFiles = async (files: File[]) => {
+    const ok = files.filter((f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || AUDIO_RE.test(f.name));
+    if (!ok.length) return setInfo({ msg: tr("Pilih file audio (MP3, WAV, OGG, M4A, FLAC…) atau video yang berisi audio."), tone: "error" });
+    setInfo(null);
+    const fresh: Item[] = ok.map((file) => ({ id: uid(), file, duration: null, sampleRate: null, channels: null, status: "queued", progress: 0 }));
+    setItems((is) => [...is, ...fresh]);
+    for (const it of fresh) {
+      const pr = await probeAudioTrack(it.file);
+      if (pr && !pr.hasAudio) {
+        patch(it.id, { status: "error", noAudio: true, message: tr("Berkas ini tidak punya track audio.") });
+      } else if (pr) {
+        patch(it.id, { duration: pr.duration || null, sampleRate: pr.sampleRate || null, channels: pr.channels || null });
       } else {
-        if (!compressedFormat) throw new Error(tr("Browser ini tidak mendukung perekaman audio terkompresi. Coba Chrome, Edge, atau Firefox terbaru."));
-        const blob = await encodeAudioBufferCompressed({
-          buffer: meta.buffer,
-          start: trimStart,
-          end: trimEnd,
-          format: compressedFormat,
-          onProgress: setProgress,
-        });
-        setResult({ url: URL.createObjectURL(blob), ext: compressedFormat.ext, label: compressedFormat.label, sizeBytes: blob.size });
+        // format tak dikenali mediabunny → metadata lewat elemen <audio>
+        const url = URL.createObjectURL(it.file);
+        const a = document.createElement("audio");
+        a.preload = "metadata";
+        a.src = url;
+        a.onloadedmetadata = () => { if (isFinite(a.duration)) patch(it.id, { duration: a.duration }); URL.revokeObjectURL(url); };
+        a.onerror = () => URL.revokeObjectURL(url);
       }
-    } catch (err: any) {
-      setError(err?.message || tr("Gagal mengonversi audio."));
-    } finally {
-      setIsProcessing(false);
     }
   };
 
-  const downloadResult = async () => {
-    if (!result || !meta) return;
-    const res = await fetch(result.url);
-    const blob = await res.blob();
-    const base = sanitizeFileName(meta.file.name.replace(/\.[^.]+$/, "")) || "hasil-konversi";
-    downloadBlob(blob, `${base}.${result.ext}`);
+  // reset rentang pangkas saat berkas tunggal berubah / durasinya diketahui
+  useEffect(() => {
+    if (single?.duration) { setTrimStart(0); setTrimEnd(single.duration); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [single?.id, single?.duration]);
+
+  const removeItem = (id: string) => setItems((is) => { const t = is.find((i) => i.id === id); if (t?.result) URL.revokeObjectURL(t.result.url); return is.filter((i) => i.id !== id); });
+  const resetAll = () => { itemsRef.current.forEach((i) => i.result && URL.revokeObjectURL(i.result.url)); setItems([]); setInfo(null); };
+
+  const baseName = (n: string) => sanitizeFileName(n.replace(/\.[^.]+$/, "")) || "audio";
+  const outName = (it: Item) => `${baseName(it.file.name)}.${it.result?.ext ?? FORMAT_META[ui.format].ext}`;
+
+  const runAll = async () => {
+    cancelRef.current = { cancelled: false };
+    setRunning(true);
+    setInfo(null);
+    clearResults();
+    const todo = itemsRef.current.filter((i) => !i.noAudio);
+    let okCount = 0;
+    for (const it of todo) {
+      if (cancelRef.current.cancelled) break;
+      try {
+        patch(it.id, { status: "working", progress: 0.02, message: tr("Mendekode…") });
+        const useTrim = !!single && !!single.duration && trimEnd > trimStart && (trimStart > 0.01 || trimEnd < single.duration - 0.01);
+        const pcm = await decodeFileToPcm(it.file, useTrim ? { start: trimStart, end: trimEnd } : {});
+        if (cancelRef.current.cancelled) throw new Error(tr("Dibatalkan."));
+        patch(it.id, { progress: 0.2, message: tr("Mengkodekan {0}…", FORMAT_META[ui.format].label) });
+        const spec = await buildSpec(ui, { signal: cancelRef.current, onProgress: (f) => patch(it.id, { progress: 0.2 + f * 0.78 }) });
+        const r = await encodeAudio(pcm, spec);
+        if (cancelRef.current.cancelled) throw new Error(tr("Dibatalkan."));
+        patch(it.id, { status: "done", progress: 1, message: undefined, result: { blob: r.blob, url: URL.createObjectURL(r.blob), ext: r.ext, label: r.label, info: r.info } });
+        okCount++;
+      } catch (e: any) {
+        patch(it.id, { status: "error", progress: 0, message: e?.message ?? tr("Gagal mengonversi audio.") });
+      }
+    }
+    setRunning(false);
+    if (cancelRef.current.cancelled) setInfo({ msg: tr("Dibatalkan."), tone: "warning" });
+    else if (okCount) setInfo({ msg: tr("{0} file selesai dikonversi.", okCount), tone: "success" });
   };
 
-  const canRun = !!meta && !isProcessing && (mode === "wav" ? true : mode === "mp3" ? trimEnd > trimStart : trimEnd > trimStart && !!compressedFormat);
-  const activeModeInfo = MODES.find((m) => m.id === mode) ?? MODES[0];
+  const downloadOne = (it: Item) => it.result && downloadBlob(it.result.blob, outName(it));
+  const downloadZip = async () => {
+    const done = items.filter((i) => i.result);
+    if (!done.length) return;
+    const { default: JSZip } = await import("jszip");
+    const zip = new JSZip();
+    const used = new Set<string>();
+    for (const it of done) {
+      let n = outName(it);
+      let k = 2;
+      while (used.has(n)) n = outName(it).replace(/(\.[^.]+)$/, `-${k++}$1`);
+      used.add(n);
+      zip.file(n, await it.result!.blob.arrayBuffer());
+    }
+    downloadBlob(await zip.generateAsync({ type: "blob" }), "audio-hasil-konversi.zip");
+  };
+
+  const doneCount = items.filter((i) => i.result).length;
+  const validCount = items.filter((i) => !i.noAudio).length;
+  const canRun = validCount > 0 && !running && (!single || !single.duration || trimEnd > trimStart);
+  const totalSec = useMemo(() => {
+    if (single && single.duration) return Math.max(0, trimEnd - trimStart);
+    return items.reduce((a, i) => a + (i.noAudio ? 0 : i.duration ?? 0), 0);
+  }, [items, single, trimStart, trimEnd]);
+  const estimate = useMemo(() => {
+    if (!totalSec) return null;
+    const ch = ui.channels === "mono" ? 1 : ui.channels === "stereo" ? 2 : (single?.channels ?? 2);
+    const sr = ui.sampleRate || single?.sampleRate || 44100;
+    return estimateSize(ui.format, totalSec, { kbps: kbpsOf(ui), depth: ui.format === "flac" ? ui.flacDepth : ui.depth, sampleRate: ui.format === "opus" ? 48000 : sr, channels: ch });
+  }, [totalSec, ui, single]);
+
+  const label = FORMAT_META[ui.format].label;
 
   return (
-    <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
-      <div className="space-y-4">
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6 items-start" data-testid="aconv-root">
+      <div className="space-y-4 min-w-0">
         <GamatoDesktopRecommended toolName="Konversi Audio" />
 
-        {/* Mode tabs */}
-        <div className="grid grid-cols-3 gap-2">
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => switchMode(m.id)}
-              className={cn(
-                "flex flex-col items-center gap-1.5 p-3 rounded-2xl border-2 text-center transition-all",
-                mode === m.id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10" : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600"
-              )}
-            >
-              <span className={cn("text-sm font-bold", mode === m.id ? "text-indigo-700 dark:text-indigo-300" : "text-slate-700 dark:text-slate-200")}>{m.label}</span>
-            </button>
-          ))}
-        </div>
+        <Dropzone
+          onFiles={addFiles}
+          accept="audio/*,video/*"
+          multiple
+          isDragging={isDragging}
+          setIsDragging={setIsDragging}
+          label={items.length ? tr("Tambah audio lain") : tr("Drop file audio di sini")}
+          sublabel={tr("MP3, WAV, OGG, M4A, FLAC, Opus — atau video; bisa banyak file sekaligus")}
+          icon={<Upload className="w-8 h-8" />}
+        />
+        {info && <GamatoInlineAlert message={info.msg} tone={info.tone} />}
 
-        {!meta ? (
-          <Dropzone
-            onFiles={handleFiles}
-            accept="audio/*"
-            multiple={false}
-            label={isLoading ? tr("Memuat audio…") : tr("Drop file audio di sini")}
-            sublabel={tr("MP3, WAV, OGG, M4A, FLAC — diproses langsung di browser")}
-            icon={<Upload className="w-8 h-8" />}
-          />
-        ) : (
+        {single && srcUrl && (
           <>
-            <GamatoAudioPlayer src={meta.url} label={meta.file.name} />
-
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
-              {(mode === "compressed" || mode === "mp3") && (
-                <div>
-                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-2">{tr("Rentang yang Dikonversi")}</p>
-                  <TimeRangeSlider duration={meta.duration} start={trimStart} end={trimEnd} onChange={(s, e) => { setTrimStart(s); setTrimEnd(e); clearResult(); }} />
-                </div>
-              )}
-
-              {mode === "mp3" && (
-                <div className="space-y-3">
-                  <div>
-                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-2">{tr("Kualitas (Bitrate)")}</p>
-                    <div className="grid grid-cols-6 gap-1.5" role="radiogroup" aria-label={tr("Bitrate MP3")}>
-                      {MP3_BITRATES.map((k) => (
-                        <button
-                          key={k}
-                          type="button"
-                          role="radio"
-                          aria-checked={mp3Kbps === k}
-                          onClick={() => { setMp3Kbps(k); clearResult(); }}
-                          className={cn(
-                            "py-2 rounded-xl text-xs font-semibold border-2 transition-all",
-                            mp3Kbps === k ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300"
-                          )}
-                        >
-                          {k}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5">{tr("kbps — 128 cukup untuk suara/podcast, 192 seimbang, 320 kualitas maksimum.")}</p>
-                  </div>
-                  <GamatoCheckbox checked={mp3Mono} onChange={(v) => { setMp3Mono(v); clearResult(); }} label={tr("Jadikan mono (file lebih kecil — cocok untuk suara/rekaman)")} />
-                </div>
-              )}
-
-              {mode === "compressed" && compressedFormats.length > 1 && (
-                <div>
-                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-2">{tr("Format Terkompresi")}</p>
-                  <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${compressedFormats.length}, minmax(0,1fr))` }}>
-                    {compressedFormats.map((f) => (
-                      <button
-                        key={f.mimeType}
-                        type="button"
-                        onClick={() => { setCompressedFormat(f); clearResult(); }}
-                        className={cn(
-                          "py-2 rounded-xl text-xs font-semibold border-2 transition-all",
-                          compressedFormat?.mimeType === f.mimeType ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-                        )}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {mode === "compressed" && !compressedFormat && (
-                <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{tr("Browser ini tidak mendukung perekaman audio terkompresi. Coba Chrome, Edge, atau Firefox versi terbaru.")}</p>
-              )}
-
-              {isProcessing && (
-                <div className="space-y-1.5">
-                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
-                  </div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500">{tr("Memproses… {0}%", Math.round(progress * 100))}</p>
-                </div>
-              )}
-
-              <Btn onClick={runConvert} disabled={!canRun} className="w-full gap-2">
-                {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileAudio className="w-4 h-4" />}
-                {isProcessing ? tr("Memproses…") : tr("Konversi ke {0}", activeModeInfo.label)}
-              </Btn>
-              {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-
-              {result && (
-                <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <GamatoAudioPlayer src={result.url} label={tr("Hasil ({0})", result.label)} />
-                  <div className="flex items-center justify-between text-xs text-slate-400 dark:text-slate-500 px-1">
-                    <span>{result.label}</span>
-                    <span>{formatBytes(result.sizeBytes)}</span>
-                  </div>
-                  <Btn onClick={downloadResult} variant="secondary" className="w-full gap-2 text-sm">
-                    <Download className="w-4 h-4" />{tr("Unduh {0}", result.label)}</Btn>
-                </div>
-              )}
-            </div>
+            <GamatoAudioPlayer src={srcUrl} label={single.file.name} />
+            {single.duration ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-2">
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{tr("Rentang yang Dikonversi")}</p>
+                <TimeRangeSlider duration={single.duration} start={trimStart} end={trimEnd} onChange={(s, e) => { setTrimStart(s); setTrimEnd(e); clearResults(); }} />
+              </div>
+            ) : null}
           </>
         )}
 
-        {loadError && <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
+        {items.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3" data-testid="aconv-list">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">{tr("{0} file", items.length)}</p>
+              <button type="button" onClick={resetAll} disabled={running} className="text-xs font-semibold text-red-600 dark:text-red-400 disabled:opacity-40">{tr("Hapus semua")}</button>
+            </div>
+            <ul className="space-y-2">
+              {items.map((it) => (
+                <li key={it.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2" data-testid="aconv-item">
+                  <div className="flex items-center gap-3">
+                    <FileAudio className="w-5 h-5 text-indigo-500 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{it.file.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {fmtBytes(it.file.size)}
+                        {it.duration ? ` · ${fmtTime(it.duration)}` : ""}
+                        {it.sampleRate ? ` · ${it.sampleRate.toLocaleString(LOCALE)} Hz` : ""}
+                        {it.channels ? ` · ${chName(it.channels)}` : ""}
+                      </p>
+                    </div>
+                    {it.status === "done" && it.result && (
+                      <>
+                        <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0"><CheckCircle2 className="w-3.5 h-3.5" />{fmtBytes(it.result.blob.size)}</span>
+                        <Btn variant="secondary" className="text-xs py-1.5 px-3 gap-1.5" onClick={() => downloadOne(it)} data-testid="aconv-dl"><Download className="w-3.5 h-3.5" />{tr("Unduh")}</Btn>
+                      </>
+                    )}
+                    {it.status === "error" && <span className="text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1 shrink-0"><AlertTriangle className="w-3.5 h-3.5" />{tr("Gagal")}</span>}
+                    <button type="button" aria-label={tr("Hapus")} disabled={running} onClick={() => removeItem(it.id)} className="p-1.5 text-slate-400 hover:text-red-500 disabled:opacity-40"><X className="w-4 h-4" /></button>
+                  </div>
+                  {it.status === "working" && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{it.message} {Math.round(it.progress * 100)}%</p>
+                    </div>
+                  )}
+                  {it.status === "error" && it.message && <p className="text-xs text-red-600 dark:text-red-400">{it.message}</p>}
+                  {it.status === "done" && it.result && (
+                    <div className="space-y-1.5">
+                      <GamatoAudioPlayer src={it.result.url} label={tr("Hasil ({0})", it.result.label)} />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{it.result.label} · {it.result.info}</p>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       <div className="space-y-4 lg:sticky lg:top-24">
-        {meta && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3">
-            <p className="text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 truncate">{meta.file.name}</p>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              {meta.numberOfChannels === 1 ? tr("Mono") : meta.numberOfChannels === 2 ? tr("Stereo") : `${meta.numberOfChannels} channel`}{" "}{tr("· {0} Hz · {1}", meta.sampleRate.toLocaleString(LOCALE), formatTime(meta.duration))}</p>
-            <button type="button" onClick={resetFile} className="w-full text-xs text-slate-400 hover:text-red-500 font-semibold">
-              {tr("Ganti Audio")}
-            </button>
-          </div>
-        )}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-4">
+          <AudioExportPanel state={ui} onChange={(p) => { setUi(p); if (doneCount) clearResults(); }} disabled={running} sourceRate={single?.sampleRate ?? undefined} />
+          {estimate !== null && items.length > 0 && (
+            <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="aconv-estimate">{tr("Perkiraan ukuran hasil ≈ {0}", fmtBytes(estimate))}{ui.format === "flac" ? tr(" (tergantung isi)") : ""}</p>
+          )}
+          {running ? (
+            <Btn variant="danger" className="w-full gap-2" onClick={() => { cancelRef.current.cancelled = true; }} data-testid="aconv-cancel"><Square className="w-4 h-4" />{tr("Batalkan")}</Btn>
+          ) : (
+            <Btn onClick={runAll} disabled={!canRun} className="w-full gap-2" data-testid="aconv-run">
+              <FileAudio className="w-4 h-4" />
+              {validCount > 1 ? tr("Konversi {0} file ke {1}", validCount, label) : tr("Konversi ke {0}", label)}
+            </Btn>
+          )}
+          {running && <p className="flex items-center gap-2 text-xs text-slate-500"><Loader2 className="w-3.5 h-3.5 animate-spin" />{tr("Memproses di perangkatmu…")}</p>}
+          {doneCount > 1 && (
+            <Btn variant="secondary" className="w-full gap-2" onClick={downloadZip} data-testid="aconv-zip"><Package className="w-4 h-4" />{tr("Unduh semua ({0}) — ZIP", doneCount)}</Btn>
+          )}
+        </div>
 
         <ToolInfoPanel
           icon={<FileAudio className="w-5 h-5" />}
-          label={tr("Konversi Audio — {0}", activeModeInfo.label)}
-          desc={activeModeInfo.desc}
-          points={
-            mode === "mp3"
-              ? [
-                  tr("Audio didekode lewat Web Audio API lalu di-encode ke MP3 (LAME) langsung di browser — bukan real-time, jadi cepat (file 5 menit biasanya hitungan detik)."),
-                  tr("MP3 diputar di hampir semua perangkat, mobil, dan platform. Bitrate lebih tinggi = lebih jernih tetapi file lebih besar."),
-                  tr("File tidak pernah diunggah ke server mana pun."),
-                ]
-              : mode === "wav"
-              ? [
-                  tr("Audio didekode lewat Web Audio API lalu ditulis ulang sebagai WAV PCM 16-bit — cara paling universal dan pasti bisa dibuka di mana saja."),
-                  tr("Cocok untuk MP3, OGG, M4A/AAC, FLAC sebagai sumber (tergantung dukungan decoder browser)."),
-                  tr("Karena tanpa kompresi, ukuran file WAV jauh lebih besar dari sumbernya — bukan untuk berbagi, tapi untuk kualitas maksimal atau diedit lebih lanjut."),
-                ]
-              : [
-                  tr("Audio diputar ulang secara real-time dan direkam lewat encoder Opus bawaan browser — bukan transcoding instan, jadi audio 1 menit ≈ 1 menit proses."),
-                  compressedFormat ? tr("Format yang dipakai: {0}.", compressedFormat.label) : tr("Browser ini tampaknya tidak mendukung mode ini."),
-                  tr("Hasil jauh lebih kecil dari WAV, cocok untuk dikirim atau diunggah."),
-                ]
-          }
+          label={tr("Konversi Audio — {0}", label)}
+          desc={tr("Ganti format, bitrate, sample rate, kanal, plus tag & sampul")}
+          points={[
+            tr("Dibaca lewat WebCodecs lalu di-encode langsung di browser — bukan real-time, jadi file 5 menit biasanya selesai dalam hitungan detik."),
+            ui.format === "flac" || ui.format === "wav"
+              ? tr("Mode lossless: tidak ada penurunan mutu. FLAC ±40–60% lebih kecil dari WAV dengan kualitas identik.")
+              : tr("Format lossy: pilih bitrate lebih tinggi untuk mutu lebih jernih, lebih rendah untuk file lebih kecil."),
+            tr("Banyak file sekaligus → unduh satu per satu atau sebagai ZIP. Pangkas rentang tersedia saat hanya satu file."),
+            tr("File tidak pernah diunggah ke server mana pun."),
+          ]}
         />
       </div>
     </div>
