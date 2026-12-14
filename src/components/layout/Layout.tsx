@@ -160,6 +160,8 @@ export default function Layout() {
     if (/^\/(qr|pdf)(\/|$)/.test(pathname)) return;
     // Alat Video memakai font sistem + Alan Sans lokal — tidak perlu 9 keluarga font Google.
     if (/^\/video(\/|$)/.test(pathname)) return;
+    // Alat Audio memakai font sistem — hanya Audio Visualizer (teks overlay) yang butuh keluarga font Google.
+    if (/^\/audio(\/|$)/.test(pathname) && !/^\/audio\/visualizer\/?$/.test(pathname)) return;
     // Alat Gambar berikut juga tidak memakai font generator.
     if (/^\/image\/(kompres|resize|konversi|putar|hapus-metadata|crop|hapus-background|color-picker|html-ke-gambar|raw-preview)\/?$/.test(pathname)) return;
     loadWebFonts();

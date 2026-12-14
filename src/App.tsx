@@ -912,7 +912,7 @@ export const App: FC = () => (
         <Route
           path="audio/konversi"
           element={
-            <PageShell badge={tr("Audio")} title={tr("Konversi Audio")} subtitle={tr("Ubah audio ke WAV (kualitas penuh) atau format terkompresi (Opus) — semua diproses langsung di browser.")}>
+            <PageShell badge={tr("Audio")} title={tr("Konversi Audio")} subtitle={tr("Ubah audio ke MP3, WAV, FLAC, Opus, atau AAC — bisa banyak file sekaligus, atur bitrate, tag & sampul. Semua diproses langsung di browser.")}>
               <AudioConvertHub />
             </PageShell>
           }
@@ -920,7 +920,7 @@ export const App: FC = () => (
         <Route
           path="audio/edit-audio"
           element={
-            <PageShell badge={tr("Audio")} title={tr("Edit Audio")} width="medium" subtitle={tr("Editor waveform lengkap: pangkas, potong, tempel, fade, volume, tempo & pitch, equalizer, kompresor, reverb, noise gate, marker, hingga ekspor WAV/Opus — semua di browser.")}>
+            <PageShell badge={tr("Audio")} title={tr("Edit Audio")} width="medium" subtitle={tr("Editor waveform lengkap: pangkas, potong, tempel, fade, volume, tempo & pitch, equalizer, kompresor, reverb, noise gate, marker, hingga ekspor MP3/WAV/FLAC/Opus/AAC — semua di browser.")}>
               <AudioEditor />
             </PageShell>
           }
@@ -952,7 +952,7 @@ export const App: FC = () => (
         <Route
           path="audio/suara-ke-teks"
           element={
-            <PageShell badge={tr("Audio")} title={tr("Speech to Text")} subtitle={tr("Ubah ucapan jadi teks secara langsung lewat mikrofon.")}>
+            <PageShell badge={tr("Audio")} title={tr("Speech to Text")} subtitle={tr("Ubah ucapan jadi teks secara langsung lewat mikrofon — 23 bahasa, perintah suara tanda baca, ekspor .txt/.md/.docx.")}>
               <AudioSpeechToText />
             </PageShell>
           }
@@ -968,7 +968,7 @@ export const App: FC = () => (
         <Route
           path="audio/pengukur-suara"
           element={
-            <PageShell badge={tr("Audio")} title={tr("Pengukur Kekuatan Suara")} subtitle={tr("Meteran level suara real-time langsung dari mikrofon browser.")}>
+            <PageShell badge={tr("Audio")} title={tr("Pengukur Kekuatan Suara")} subtitle={tr("Sound level meter real-time: dB berbobot-A, Leq, grafik riwayat, spektrum, kalibrasi, dan alarm — langsung dari mikrofon browser.")}>
               <AudioSoundMeter />
             </PageShell>
           }
@@ -976,7 +976,7 @@ export const App: FC = () => (
         <Route
           path="audio/ekstrak-audio-video"
           element={
-            <PageShell badge={tr("Audio")} title={tr("Ekstrak Audio dari Video")} subtitle={tr("Ambil track audio dari file video sebagai file terpisah — bisa dipangkas dulu sebelum diekstrak.")}>
+            <PageShell badge={tr("Audio")} title={tr("Ekstrak Audio dari Video")} subtitle={tr("Ambil track audio dari file video sebagai MP3, WAV, FLAC, Opus, atau AAC — pilih bagian yang diambil, tanpa diputar real-time.")}>
               <AudioExtractFromVideo />
             </PageShell>
           }
