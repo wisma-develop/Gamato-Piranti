@@ -161,9 +161,8 @@ export async function convertFile(
       return { blob, filename: withExt(title, getVideoOutputExt()) };
     }
     if (target === "audio") {
-      const blob = await extractAudioFromVideoFile(file, opts.onProgress);
-      const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") || blob.type.includes("m4a") ? "m4a" : "webm";
-      return { blob, filename: withExt(title, ext) };
+      const r = await extractAudioFromVideoFile(file, opts.onProgress);
+      return { blob: r.blob, filename: withExt(title, r.ext) };
     }
     if (target === "videoGif") {
       const blob = await videoToGifFile(file, opts.onProgress);

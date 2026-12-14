@@ -1,3 +1,4 @@
+import { extractAudioAuto } from "@/lib/audioExtract";
 import React, { useEffect, useMemo, useState } from "react";
 import { VideoContainerPicker, useVideoContainerChoice } from "@/components/ui/VideoContainerPicker";
 import { AudioFormatPicker, useAudioOutChoice } from "@/components/ui/AudioFormatPicker";
@@ -19,8 +20,6 @@ import { downloadBlob } from "@/lib/file";
 import { sanitizeFileName } from "@/utils/sanitize";
 import {
   formatTime,
-  extractAudioFromVideo,
-  getBestAudioFormat,
   sampleVideoFrames,
 } from "@/lib/videoEngine";
 import { encodeGif } from "@/lib/gifEncoder";
@@ -69,7 +68,6 @@ export function VideoConvertHub() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ConvertResult | null>(null);
 
-  const bestAudioFormat = useMemo(() => getBestAudioFormat(), []);
   const videoExportOk = useMemo(() => typeof VideoEncoder !== "undefined" && typeof VideoDecoder !== "undefined", []);
 
   const clearResult = () => {
@@ -160,14 +158,12 @@ export function VideoConvertHub() {
             setResult({ kind: "audio", url: URL.createObjectURL(blob), ext: "mp3", label: tr("MP3"), sizeBytes: blob.size });
             return;
           } catch (mp3Err: any) {
-            if (!bestAudioFormat) throw mp3Err;
-            setNote(tr("Browser tidak bisa mendekode audio video ini untuk MP3, jadi hasil disimpan dalam format asli perekam."));
+            setNote(tr("Browser tidak bisa mendekode audio video ini untuk MP3, jadi hasil disimpan sebagai Opus/WAV."));
             setProgress(0);
           }
         }
-        if (!bestAudioFormat) throw new Error(tr("Browser ini tidak mendukung ekstraksi audio (MediaRecorder). Coba Chrome, Edge, atau Firefox terbaru."));
-        const blob = await extractAudioFromVideo({ sourceUrl: meta.url, start: trimStart, end: trimEnd, onProgress: setProgress });
-        setResult({ kind: "audio", url: URL.createObjectURL(blob), ext: bestAudioFormat.ext, label: bestAudioFormat.label, sizeBytes: blob.size });
+        const r = await extractAudioAuto(meta.file, { start: trimStart, end: trimEnd, onProgress: setProgress });
+        setResult({ kind: "audio", url: URL.createObjectURL(r.blob), ext: r.ext, label: r.label, sizeBytes: r.blob.size });
       }
     } catch (err: any) {
       setError(err?.message || tr("Gagal mengonversi video."));
@@ -188,7 +184,7 @@ export function VideoConvertHub() {
     !!meta &&
     !isProcessing &&
     trimEnd > trimStart &&
-    (mode === "container" ? true : mode === "audio" ? audioOut.format === "mp3" || !!bestAudioFormat : true);
+    true;
 
   const activeModeInfo = MODES.find((m) => m.id === mode) ?? MODES[0];
 
@@ -281,12 +277,9 @@ export function VideoConvertHub() {
               )}
               {mode === "audio" && (
                 <>
-                  <AudioFormatPicker value={audioOut} onChange={(v) => { setAudioOut(v); clearResult(); }} disabled={isProcessing} nativeLabel={bestAudioFormat?.label} />
+                  <AudioFormatPicker value={audioOut} onChange={(v) => { setAudioOut(v); clearResult(); }} disabled={isProcessing} />
                   {note && <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{note}</p>}
                 </>
-              )}
-              {mode === "audio" && audioOut.format === "asli" && !bestAudioFormat && (
-                <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-xl px-3 py-2">{tr("Browser ini tidak mendukung ekstraksi audio. Coba Chrome, Edge, atau Firefox versi terbaru.")}</p>
               )}
 
               {isProcessing && (
@@ -360,7 +353,7 @@ export function VideoConvertHub() {
                 ]
               : [
                   tr("Audio diekstrak apa adanya dari track suara video."),
-                  bestAudioFormat ? tr("Format audio terbaik di browser ini: {0}.", bestAudioFormat.label) : tr("Browser ini tampaknya tidak mendukung ekstraksi audio."),
+                  tr("Pilihan \"Asli\" menyimpan audio sebagai Opus (.opus) — atau WAV bila browser tak punya encoder Opus."),
                   tr("Untuk audio yang sudah dalam bentuk file suara (bukan video), pakai Konversi Audio di menu Audio."),
                 ]
           }

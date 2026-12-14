@@ -7,8 +7,8 @@
 // WebM/VP9 in Chrome). This reuses that exact, already-working pipeline
 // rather than reimplementing it — deliberately NOT modified, since it's
 // shared production code for several existing tools.
+import { extractAudioAuto } from "@/lib/audioExtract";
 import {
-  extractAudioFromVideo,
   loadVideoMeta,
   sampleVideoFrames,
   type ExportProgressCallback,
@@ -45,13 +45,9 @@ export async function convertVideoFile(file: File, onProgress?: ExportProgressCa
   return r.blob;
 }
 
-export async function extractAudioFromVideoFile(file: File, onProgress?: ExportProgressCallback): Promise<Blob> {
-  const meta = await loadVideoMeta(file);
-  try {
-    return await extractAudioFromVideo({ sourceUrl: meta.url, start: 0, end: meta.duration, onProgress });
-  } finally {
-    URL.revokeObjectURL(meta.url);
-  }
+export async function extractAudioFromVideoFile(file: File, onProgress?: ExportProgressCallback): Promise<{ blob: Blob; ext: string }> {
+  const r = await extractAudioAuto(file, { onProgress });
+  return { blob: r.blob, ext: r.ext };
 }
 
 /** Converts (the first `VIDEO_GIF_MAX_SECONDS` of) a video into an animated GIF, reusing the exact frame-sampling + GIF-encoding pipeline already proven in the dedicated Video Convert Hub. */
