@@ -22,6 +22,7 @@ function securityHeaders(): Record<string, string> {
   }
 }
 
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {

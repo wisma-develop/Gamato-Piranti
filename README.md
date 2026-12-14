@@ -84,7 +84,7 @@
 | 🗂️ **Office** | 4 | Doc, Sheet (rumus + .xlsx), Slide, serta Diagram & Rumus (Mermaid + LaTeX) |
 | 🖼️ **Gambar** | 21 | Photo Editor (30+ preset), kolase (46 template), cetak foto, hapus latar, watermark, meme, kompres/resize/konversi, foto RAW, dokumen → gambar |
 | 🎬 **Video** | 8 | Konversi, kompres (uji 5 dtk), potong, crop, subtitle, gabung + transisi, kecepatan & filter, thumbnail |
-| 🎧 **Audio** | 9 | Konversi, kompres Opus, editor waveform, visualizer (.mov transparan), transkrip Whisper, speech ⇄ text, pengukur suara |
+| 🎧 **Audio** | 9 | Konversi & ekstrak (MP3/WAV/FLAC/Opus/AAC + tag & sampul), kompres, editor waveform, visualizer (.mov transparan), transkrip Whisper, speech ⇄ text, sound level meter dB(A) |
 | 🧮 **Utilitas** | 13 | Kalkulator (pajak, bunga, investasi, cicilan, COGS), universal converter, kamus dunia, koordinat, capture website, cetak file, JSON/Base64, password & token |
 | 🎫 **Spesial** | 10 | Kwitansi, invoice, struk, kartu nama, nametag, kupon & tiket, surat (17 template), sertifikat, CV, WA link — banyak yang mendukung **mode massal** |
 
@@ -116,7 +116,7 @@
 
 - **Gambar:** Photo Editor, Kolase (46 template + mode bebas), Cetak Foto (2×3, 3×4, 4R…), Hapus Latar, Watermark, Meme, Crop, Kompres (target ukuran), Resize (preset sosmed), Konversi (8 format), Hapus Metadata (lossless), Color Picker, RAW → JPEG, Dokumen → Gambar (PDF/Word/PPT/Excel/teks)
 - **Video:** pipeline native browser (video + canvas + MediaRecorder / mediabunny) — tanpa upload
-- **Audio:** editor waveform (EQ, kompresor, reverb, marker), transkrip **Whisper** di browser (SRT/VTT/DOCX/PDF…), visualizer 13 gaya → `.mov` transparan
+- **Audio:** konversi/ekstrak 5 format (FLAC buatan sendiri, AAC, Opus cepat, tag ID3/Vorbis + sampul), editor waveform (EQ, kompresor, reverb, marker, ekspor per-marker), transkrip **Whisper** di browser (SRT/VTT/DOCX/PDF…), visualizer 13 gaya → `.mov` transparan, **sound level meter** dB(A)/Leq/spektrum/kalibrasi, speech-to-text 23 bahasa + perintah suara
 
 </details>
 
