@@ -27,7 +27,7 @@
     "mediabunny": "^1.64.0",
     "mermaid": "^11.4.1",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^4.0.379",
+    "pdfjs-dist": "^6.5.438",
     "qr-code-styling": "^1.6.0",
     "qrcode-generator": "^1.5.2",
     "react": "19.2.3",
