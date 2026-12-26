@@ -8,7 +8,7 @@
 
 <br />
 
-[![Versi](https://img.shields.io/badge/versi-2.18.0-6366f1?style=for-the-badge)](CHANGELOG.md)
+[![Versi](https://img.shields.io/badge/versi-2.29.1-6366f1?style=for-the-badge)](#-pembaruan-terbaru)
 [![99 alat](https://img.shields.io/badge/alat-99-8b5cf6?style=for-the-badge)](#-katalog-alat)
 [![Bahasa](https://img.shields.io/badge/bahasa-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-dua-bahasa-id--en)
 [![Privasi](https://img.shields.io/badge/upload-0%20byte-10b981?style=for-the-badge)](#-privasi-by-design)
@@ -29,6 +29,7 @@
 
 ## 📑 Daftar isi
 
+- [Pembaruan terbaru](#-pembaruan-terbaru)
 <table>
 <tr>
 <td valign="top">
@@ -57,6 +58,23 @@
 </td>
 </tr>
 </table>
+
+## 🆕 Pembaruan terbaru
+
+**v2.29.1:** cara melaporkan celah keamanan kini lebih jelas ([Kebijakan Keamanan](SECURITY.md)).
+
+**v2.29.0 (termasuk v2.25–v2.28): lebih aman dan lebih stabil**
+- File atau HTML dari luar kini disaring lebih ketat, dan tipe file yang tidak cocok ditolak.
+- Ada halaman khusus saat terjadi gangguan, serta penanda saat internet terputus.
+- Pesan kesalahan dibuat lebih mudah dipahami, tanpa detail teknis yang membingungkan.
+- Tanggal di beberapa alat kini mengikuti waktu perangkat.
+- Perlindungan situs dan komponen pendukung diperbarui.
+
+**Sebelumnya**
+- **v2.24:** alat baru Stempel Maker dan perapian menu Spesial.
+- **v2.23:** alat baru Roda Acak serta Timer & Stopwatch.
+- **v2.22:** menu Audio dibenahi, ekspor lebih rapi, dan Pengukur Suara ditingkatkan.
+- **v2.21:** menu Video dibenahi dengan mesin pemrosesan baru.
 
 ## ✨ Sekilas
 

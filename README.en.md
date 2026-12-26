@@ -8,7 +8,7 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/version-2.18.0-6366f1?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.29.1-6366f1?style=for-the-badge)](#-latest-updates)
 [![99 tools](https://img.shields.io/badge/tools-99-8b5cf6?style=for-the-badge)](#-tool-catalog)
 [![Languages](https://img.shields.io/badge/languages-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-bilingual-id--en)
 [![Privacy](https://img.shields.io/badge/uploads-0%20bytes-10b981?style=for-the-badge)](#-privacy-by-design)
@@ -29,6 +29,7 @@
 
 ## 📑 Table of contents
 
+- [Latest updates](#-latest-updates)
 <table>
 <tr>
 <td valign="top">
@@ -57,6 +58,23 @@
 </td>
 </tr>
 </table>
+
+## 🆕 Latest updates
+
+**v2.29.1:** clearer way to report security issues ([Security Policy](SECURITY.md)).
+
+**v2.29.0 (includes v2.25–v2.28): safer and more stable**
+- Outside files and HTML are filtered more strictly, and mismatched file types are rejected.
+- A dedicated screen appears when something breaks, plus a notice when you go offline.
+- Error messages are clearer, without confusing technical details.
+- Dates in several tools now follow your device's time.
+- Site protections and supporting components were updated.
+
+**Earlier**
+- **v2.24:** new Stamp Maker tool and a tidier Special menu.
+- **v2.23:** new Random Wheel and Timer & Stopwatch tools.
+- **v2.22:** improved Audio menu, better exports and Sound Meter.
+- **v2.21:** improved Video menu with a new processing engine.
 
 ## ✨ At a glance
 
