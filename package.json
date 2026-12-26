@@ -24,7 +24,7 @@
     "katex": "^0.19.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.575.0",
-    "mediabunny": "^1.64.0",
+    "mediabunny": "^1.66.8",
     "mermaid": "^11.4.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.0.379",
