@@ -3,7 +3,7 @@ import { Lock } from "lucide-react";
 import { Bullets, Callout, DocFooterNav, DocHero, DocLayout, DocSection } from "@/components/ui/StaticDoc";
 import { pick } from "@/i18n";
 
-const UPDATED = pick("Terakhir diperbarui: 18 November 2026", "Last updated: 18 November 2026");
+const UPDATED = pick("Terakhir diperbarui: 26 Desember 2026", "Last updated: 26 December 2026");
 
 interface Row { feature: string; service: string; sent: string; when: string }
 
@@ -32,6 +32,7 @@ export default function Privacy() {
     { feature: pick("Transkrip audio (Whisper)", "Audio transcript (Whisper)"), service: pick("Hugging Face / CDN publik", "Hugging Face / public CDN"), sent: pick("Hanya permintaan unduhan file model (bukan audiomu)", "Only requests to download the model files (never your audio)"), when: pick("Sekali, lalu tersimpan di cache browser", "Once, then cached in the browser") },
     { feature: pick("OCR (baca teks dari gambar/PDF)", "OCR (read text from images/PDFs)"), service: pick("Situs ini sendiri (tanpa pihak ketiga)", "This site itself (no third party)"), sent: pick("Hanya unduhan berkas mesin & data bahasa dari situs ini (±8 MB, sekali) — dokumenmu tidak pernah dikirim", "Only downloads of the engine & language-data files from this site (~8 MB, once) — your documents are never sent"), when: pick("Saat pertama kali dipakai", "The first time it is used") },
     { feature: pick("Speech to Text", "Speech to Text"), service: pick("Layanan pengenalan suara bawaan browser (mis. Google di Chrome)", "The browser's built-in speech service (e.g. Google in Chrome)"), sent: pick("Suara dari mikrofon, diproses oleh vendor browser — bukan oleh Gamato Piranti", "Microphone audio, processed by the browser vendor — not by Gamato Piranti"), when: pick("Saat kamu menekan rekam", "When you press record") },
+    { feature: pick("Link Media (pratinjau & pemutar tersemat)", "Link Media (preview & embedded player)"), service: "YouTube, Vimeo, Spotify", sent: pick("Alamat IP, user-agent, dan ID media dari tautan yang kamu tempel; layanan tersebut dapat memasang cookie sendiri", "IP address, user-agent, and the media ID from the link you paste; these services may set their own cookies"), when: pick("Saat kamu menganalisis tautan dari layanan tersebut", "When you analyze a link from those services") },
     { feature: pick("WA Link & tautan keluar", "WA Link & outgoing links"), service: "WhatsApp (wa.me) dll.", sent: pick("Tidak ada, sampai kamu sendiri mengeklik tautannya", "Nothing, until you click the link yourself"), when: pick("Saat kamu mengeklik", "When you click") },
   ];
 

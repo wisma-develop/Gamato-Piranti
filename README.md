@@ -8,8 +8,8 @@
 
 <br />
 
-[![Versi](https://img.shields.io/badge/versi-2.29.2-6366f1?style=for-the-badge)](#-pembaruan-terbaru)
-[![99 alat](https://img.shields.io/badge/alat-99-8b5cf6?style=for-the-badge)](#-katalog-alat)
+[![Versi](https://img.shields.io/badge/versi-2.30.1-6366f1?style=for-the-badge)](#-pembaruan-terbaru)
+[![101 alat](https://img.shields.io/badge/alat-101-8b5cf6?style=for-the-badge)](#-katalog-alat)
 [![Bahasa](https://img.shields.io/badge/bahasa-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-dua-bahasa-id--en)
 [![Privasi](https://img.shields.io/badge/upload-0%20byte-10b981?style=for-the-badge)](#-privasi-by-design)
 
@@ -61,7 +61,11 @@
 
 ## 🆕 Pembaruan terbaru
 
-**v2.29.2:** perbaikan hasil pindai kode: tautan pada hasil konversi dokumen disaring, dan tabel ekspor Markdown dirapikan.
+**v2.30.1:** FAQ dan Ketentuan Layanan kini juga menjelaskan pemutar media dari layanan luar.
+
+**v2.30.0:** Kebijakan Privasi kini menjelaskan pemutar media dari layanan luar, dan catatan pembaruan dirapikan.
+
+**v2.29.2:** hasil konversi dokumen kini lebih aman dan lebih rapi.
 
 **v2.29.1:** cara melaporkan celah keamanan kini lebih jelas ([Kebijakan Keamanan](SECURITY.md)).
 
@@ -82,7 +86,7 @@
 
 | | |
 |---|---|
-| 🧰 **99 alat, 8 kategori** | Kode, Dokumen (PDF), Office, Gambar, Video, Audio, Utilitas, dan Spesial (dokumen bisnis) |
+| 🧰 **101 alat, 8 kategori** | Kode, Dokumen (PDF), Office, Gambar, Video, Audio, Utilitas, dan Spesial (dokumen bisnis) |
 | 🔒 **0 byte diunggah** | Berkas diproses langsung di browser lewat Web API modern — tanpa server pemroses |
 | 🧑‍💻 **Tanpa akun** | Tidak ada login, iklan, analitik, atau cookie pelacak |
 | 🌐 **Dua bahasa utuh** | Antarmuka, template dokumen, pesan galat, token, bulan/hari, hingga "terbilang" — ID dan EN |

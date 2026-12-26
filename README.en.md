@@ -8,8 +8,8 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/version-2.29.2-6366f1?style=for-the-badge)](#-latest-updates)
-[![99 tools](https://img.shields.io/badge/tools-99-8b5cf6?style=for-the-badge)](#-tool-catalog)
+[![Version](https://img.shields.io/badge/version-2.30.1-6366f1?style=for-the-badge)](#-latest-updates)
+[![101 tools](https://img.shields.io/badge/tools-101-8b5cf6?style=for-the-badge)](#-tool-catalog)
 [![Languages](https://img.shields.io/badge/languages-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-bilingual-id--en)
 [![Privacy](https://img.shields.io/badge/uploads-0%20bytes-10b981?style=for-the-badge)](#-privacy-by-design)
 
@@ -61,7 +61,11 @@
 
 ## 🆕 Latest updates
 
-**v2.29.2:** code-scan fixes: links in converted documents are filtered and Markdown table export is corrected.
+**v2.30.1:** the FAQ and Terms of Service now also explain media players from outside services.
+
+**v2.30.0:** the Privacy Policy now explains media players from outside services, and these notes were tidied.
+
+**v2.29.2:** converted documents are now safer and tidier.
 
 **v2.29.1:** clearer way to report security issues ([Security Policy](SECURITY.md)).
 
@@ -82,7 +86,7 @@
 
 | | |
 |---|---|
-| 🧰 **99 tools, 8 categories** | Code, Documents (PDF), Office, Image, Video, Audio, Utilities, and Special (business documents) |
+| 🧰 **101 tools, 8 categories** | Code, Documents (PDF), Office, Image, Video, Audio, Utilities, and Special (business documents) |
 | 🔒 **0 bytes uploaded** | Files are processed right in the browser via modern Web APIs — no processing server |
 | 🧑‍💻 **No account** | No login, ads, analytics, or tracking cookies |
 | 🌐 **Truly bilingual** | Interface, document templates, error messages, tokens, month/day names, even "amount in words" — ID and EN |

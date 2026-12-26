@@ -3,7 +3,7 @@ import { Scale } from "lucide-react";
 import { Bullets, Callout, DocFooterNav, DocHero, DocLayout, DocSection } from "@/components/ui/StaticDoc";
 import { pick } from "@/i18n";
 
-const UPDATED = pick("Terakhir diperbarui: 18 November 2026", "Last updated: 18 November 2026");
+const UPDATED = pick("Terakhir diperbarui: 26 Desember 2026", "Last updated: 26 December 2026");
 
 export default function Terms() {
   const toc = [
@@ -72,7 +72,7 @@ export default function Terms() {
           ]} />
         </DocSection>
         <DocSection id="pihak-ketiga" num={num()} title={toc[7].label}>
-          <p>{pick("Beberapa fitur memakai layanan pihak ketiga (peta, pencarian tempat, terjemahan, unduhan model) dan pustaka open source. Layanan tersebut tunduk pada ketentuan dan kebijakan masing-masing, dan kami tidak bertanggung jawab atas ketersediaan atau konten mereka. Rincian ada di ", "Some features use third-party services (maps, place search, translation, model downloads) and open-source libraries. Those are governed by their own terms and policies, and we are not responsible for their availability or content. Details are in the ")}<Link className="font-semibold text-indigo-700 underline underline-offset-2 dark:text-indigo-300" to="/privacy#permintaan-jaringan">{pick("Kebijakan Privasi", "Privacy Policy")}</Link>.</p>
+          <p>{pick("Beberapa fitur memakai layanan pihak ketiga (peta, pencarian tempat, terjemahan, pemutar media tersemat, unduhan model) dan pustaka open source. Layanan tersebut tunduk pada ketentuan dan kebijakan masing-masing, dan kami tidak bertanggung jawab atas ketersediaan atau konten mereka. Rincian ada di ", "Some features use third-party services (maps, place search, translation, embedded media players, model downloads) and open-source libraries. Those are governed by their own terms and policies, and we are not responsible for their availability or content. Details are in the ")}<Link className="font-semibold text-indigo-700 underline underline-offset-2 dark:text-indigo-300" to="/privacy#permintaan-jaringan">{pick("Kebijakan Privasi", "Privacy Policy")}</Link>.</p>
         </DocSection>
         <DocSection id="hki" num={num()} title={toc[8].label}>
           <p>{pick("Nama, logo, dan tampilan Gamato Piranti adalah milik WisDev. Pustaka open source yang dipakai tetap berada di bawah lisensinya masing-masing. Hasil buatanmu — termasuk QR code yang kamu generate — bebas kamu pakai, termasuk untuk keperluan komersial.", "The Gamato Piranti name, logo, and look and feel belong to WisDev. The open-source libraries used remain under their respective licenses. What you create — including the QR codes you generate — is free for you to use, including commercially.")}</p>
