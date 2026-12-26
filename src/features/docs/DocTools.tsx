@@ -1,3 +1,4 @@
+import { stripAll } from "@/lib/stripRepeat";
 import { safeMsg } from "@/lib/safety";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Download, Copy, ChevronUp, ChevronDown, Printer, Settings2, X } from "lucide-react";
@@ -609,7 +610,7 @@ export const DocTools: React.FC = () => {
     }
     if (!html) return; // teks polos: perilaku bawaan
     e.preventDefault();
-    const doc = new DOMParser().parseFromString(sanitizeEditorHtml(html.replace(/<!--[\s\S]*?-->/g, "")), "text/html");
+    const doc = new DOMParser().parseFromString(sanitizeEditorHtml(stripAll(html, /<!--[\s\S]*?-->/g)), "text/html");
     doc.body.querySelectorAll("[data-autobreak], .gp-pgend").forEach((n) => n.remove());
     doc.body.querySelectorAll("*").forEach((n) => {
       n.removeAttribute("class");

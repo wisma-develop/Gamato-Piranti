@@ -41,7 +41,7 @@ export function markdownToPlainLines(md: string): string[] {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 /** Minimal Markdown -> HTML (headings, bold/italic/code, bullet lists, paragraphs). Enough for a faithful-looking PDF/PNG render without a full Markdown library. */
@@ -150,8 +150,8 @@ function runToHtml(r: RunModel): string {
   if (r.color) styles.push(`color:${r.color}`);
   if (r.highlight) styles.push(`background-color:${r.highlight}`);
   if (r.fontSizePx) styles.push(`font-size:${r.fontSizePx}px`);
-  if (styles.length) t = tr("<span style=\"{0}\">{1}</span>", styles.join(";"), t);
-  if (r.link) t = `<a href="${escapeHtmlText(r.link)}">${t}</a>`;
+  if (styles.length) t = tr("<span style=\"{0}\">{1}</span>", escapeHtmlText(styles.join(";")), t);
+  if (r.link && /^(https?:|mailto:|tel:|#)/i.test(r.link.trim())) t = `<a href="${escapeHtmlText(r.link)}">${t}</a>`;
   return t;
 }
 

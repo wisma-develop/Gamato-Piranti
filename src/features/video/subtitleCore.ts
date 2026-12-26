@@ -1,3 +1,4 @@
+import { stripAll } from "@/lib/stripRepeat";
 // Inti Teks & Subtitle: model caption, parser/penulis SRT-VTT, dan penggambar teks (dipakai pratinjau DAN ekspor).
 import { wrapText } from "@/lib/businessDocCanvas";
 
@@ -99,10 +100,7 @@ export function parseSubtitles(text: string): { captions: Caption[]; skipped: nu
       skipped++;
       continue;
     }
-    const body = lines
-      .slice(ti + 1)
-      .join("\n")
-      .replace(/<[^>]+>/g, "")
+    const body = stripAll(lines.slice(ti + 1).join("\n"), /<[^>]+>/g)
       .replace(/\{\\an?\d\}/g, "")
       .trim();
     out.push({ id: newCapId(), start, end, text: body });

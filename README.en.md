@@ -8,7 +8,7 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/version-2.29.1-6366f1?style=for-the-badge)](#-latest-updates)
+[![Version](https://img.shields.io/badge/version-2.29.2-6366f1?style=for-the-badge)](#-latest-updates)
 [![99 tools](https://img.shields.io/badge/tools-99-8b5cf6?style=for-the-badge)](#-tool-catalog)
 [![Languages](https://img.shields.io/badge/languages-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-bilingual-id--en)
 [![Privacy](https://img.shields.io/badge/uploads-0%20bytes-10b981?style=for-the-badge)](#-privacy-by-design)
@@ -60,6 +60,8 @@
 </table>
 
 ## 🆕 Latest updates
+
+**v2.29.2:** code-scan fixes: links in converted documents are filtered and Markdown table export is corrected.
 
 **v2.29.1:** clearer way to report security issues ([Security Policy](SECURITY.md)).
 

@@ -8,7 +8,7 @@
 
 <br />
 
-[![Versi](https://img.shields.io/badge/versi-2.29.1-6366f1?style=for-the-badge)](#-pembaruan-terbaru)
+[![Versi](https://img.shields.io/badge/versi-2.29.2-6366f1?style=for-the-badge)](#-pembaruan-terbaru)
 [![99 alat](https://img.shields.io/badge/alat-99-8b5cf6?style=for-the-badge)](#-katalog-alat)
 [![Bahasa](https://img.shields.io/badge/bahasa-ID%20%7C%20EN-ec4899?style=for-the-badge)](#-dua-bahasa-id--en)
 [![Privasi](https://img.shields.io/badge/upload-0%20byte-10b981?style=for-the-badge)](#-privasi-by-design)
@@ -60,6 +60,8 @@
 </table>
 
 ## 🆕 Pembaruan terbaru
+
+**v2.29.2:** perbaikan hasil pindai kode: tautan pada hasil konversi dokumen disaring, dan tabel ekspor Markdown dirapikan.
 
 **v2.29.1:** cara melaporkan celah keamanan kini lebih jelas ([Kebijakan Keamanan](SECURITY.md)).
 

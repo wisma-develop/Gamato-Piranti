@@ -1,3 +1,4 @@
+import { stripAll } from "@/lib/stripRepeat";
 import { LOCALE, tr } from "@/i18n";
 // Transcript engine — pure functions (no DOM): formatting, paragraphing,
 // statistics, keyword/summary extraction, SRT/VTT parsing and text exporters.
@@ -308,7 +309,7 @@ export function parseSubtitles(text: string): Segment[] {
     const start = parseTimestamp(a);
     const end = parseTimestamp(bRaw.trim().split(/\s+/)[0]);
     if (start == null || end == null) continue;
-    const body = lines.slice(ti + 1).join(" ").replace(/<[^>]+>/g, "").trim();
+    const body = stripAll(lines.slice(ti + 1).join(" "), /<[^>]+>/g).trim();
     if (body) out.push({ id: newSegId(), start, end, text: body, speaker: null });
   }
   return out;

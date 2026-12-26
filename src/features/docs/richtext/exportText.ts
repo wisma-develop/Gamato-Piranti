@@ -62,7 +62,7 @@ export function blocksToMarkdown(blocks: DocBlock[]): string {
     else if (b.kind === "pagebreak") out.push("<!-- pagebreak -->");
     else if (b.kind === "image") out.push(`![](${b.dataUrl})`);
     else if (b.kind === "table") {
-      const rows = b.rows.map((r) => r.map((c) => c.blocks.map((x) => (x.kind === "text" ? x.runs.map(runMd).join("") : "")).join(" ").replace(/\|/g, "\\|").replace(/\n/g, " ").trim()));
+      const rows = b.rows.map((r) => r.map((c) => c.blocks.map((x) => (x.kind === "text" ? x.runs.map(runMd).join("") : "")).join(" ").replace(/(\\*)\|/g, (m, b: string) => (b.length % 2 ? m : b + "\\|")).replace(/\n/g, " ").trim()));
       const width = Math.max(...rows.map((r) => r.length));
       const pad = (r: string[]) => Array.from({ length: width }, (_, i) => r[i] ?? "");
       const lines = [`| ${pad(rows[0]).join(" | ")} |`, `| ${Array.from({ length: width }, () => "---").join(" | ")} |`, ...rows.slice(1).map((r) => `| ${pad(r).join(" | ")} |`)];
